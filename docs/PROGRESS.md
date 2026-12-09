@@ -15,7 +15,7 @@ PRD 7장 기준으로 **출시 보류** 상태다.
 | Unit · Integration (Pytest) | 168 통과 / 0 실패 | `backend/`: `.venv/Scripts/python -m pytest` |
 | UI Unit (Vitest) | 95 통과 / 0 실패 | `app/`: `npm test` |
 | 타입 검사 | 오류 0 | `app/`: `npm run typecheck` |
-| E2E (Playwright + 실제 Electron) | 3 통과 / 0 실패 | `app/`: `npm run e2e` |
+| E2E (Playwright + 실제 Electron) | 직전 실행 3 통과. **마지막 실행은 2 통과 / 1 시간 초과**(배포판 경계 시험) — 사용자가 앱을 쓰는 화면에서 돌린 탓으로 보이나 미확인. 재실행 필요 | `app/`: `npm run e2e` |
 | Hardware | 미수행 | `TEST_PLAN.md` "실물 시험" |
 
 ## FR별 판정
