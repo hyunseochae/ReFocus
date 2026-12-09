@@ -1,0 +1,64 @@
+# ReFocus — 종료 체크리스트
+
+세션을 끝낼 때마다 수행한다. 명세 19장.
+
+## 체크리스트
+
+1. **임시 자료**
+   - [ ] `%TEMP%\refocus-e2e-*`, `%TEMP%\refocus-drive-*` (E2E·수동 구동의 격리 프로필) 삭제
+   - [ ] `app/e2e-results/`, `app/test-results/` 삭제
+   - [ ] 임시 음성·디버그 파일 삭제. 익명 재현 입력(`backend/fixtures/`)은 보존
+2. **실행 환경**
+   - [ ] Electron·`python.exe -m refocus.server`·worker 프로세스가 남아 있지 않은지 확인
+   - [ ] 카메라 표시등이 꺼졌는지, 마이크 사용 표시가 없는지 확인
+3. **정보 점검**
+   - [ ] 저장소에 키·`.env`·`*.db`·`*.wav`(fixture 제외)가 들어가지 않았는지 확인 (`.gitignore`)
+   - [ ] 로그·문서·시험 산출물에 키, 전사 원문, 원음, 강의명이 없는지 확인
+   - [ ] 디버그용 출력과 임시 훅이 배포 경로에 남지 않았는지 확인 (`__refocus*` 훅은 dev 빌드 전용)
+   - [ ] 자격 증명 관리자에 시험용 항목(`ReFocus-selftest` 등)이 남지 않았는지 확인
+4. **기록**
+   - [ ] `docs/PROGRESS.md`: 시험 결과, 판정, 차단 사유, 수정 범위, 다음 진입점
+   - [ ] 기술 결정이 있었다면 `docs/DECISION.md`, 요구사항이 바뀌었다면 `SPEC.md`와 해당 시험
+5. **인계**
+   - [ ] 실물 시험을 하지 못한 항목은 `BLOCKED`로 남기고 필요한 장치·허가를 적는다
+   - [ ] 증거 위치(시험 파일, 관찰 기록, 측정 스크립트 출력)를 적는다
+
+확인 명령:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='electron.exe'" | Select-Object ProcessId, CommandLine
+Get-ChildItem $env:TEMP -Directory -Filter 'refocus-*'
+```
+
+## 보존하는 증거
+
+| 증거 | 위치 |
+| --- | --- |
+| 자동 시험 | `backend/tests/`, `app/src/**/*.test.ts(x)`, `app/e2e/` — 명령은 `TEST_PLAN.md` |
+| 환경·측정값 | `docs/ENVIRONMENT.md`, `backend/requirements.lock`, `app/package-lock.json` |
+| 실물 관찰 기록 | 앱 DB의 `observation`·`mobile_test` 테이블 (S02·S13에서 입력) |
+| 재현 입력 | `backend/fixtures/lecture_ko.wav` (합성 음성 — 개인 음성 아님) |
+
+## 다음 세션 재현 절차
+
+```bash
+cd backend && .venv/Scripts/python -m pytest        # 168 통과가 기준선
+cd ../app && npm run typecheck && npm test && npm run e2e
+```
+
+기준선이 깨져 있으면 새 작업을 시작하지 말고 원인부터 기록한다.
+
+## 2026-12-09 세션 정리 기록
+
+- E2E·수동 구동의 임시 프로필, `app/e2e-results/` 삭제함.
+- 남은 Electron·backend·worker 프로세스 없음을 확인함.
+- 자격 증명 관리자의 시험 항목(`ReFocus-selftest`)은 시험 직후 삭제했고 잔여 없음을 확인함.
+- 실제 `%APPDATA%\ReFocus`·`ReFocus-dev` 프로필은 만들지 않았다(모든 실행이 격리 프로필 사용).
+- 실제 카메라·마이크는 장치 점검으로 두 번(각 5~6초) 열었고, 프레임·음성은 저장하지 않았다.
+
+## 2026-12-09 세션 정리 기록 (감지 규칙 조정)
+
+- 실제 얼굴 측정 파일(눈 주변 랜드마크 좌표 포함)과 분석 스크립트를 임시 폴더에서 삭제함. 문서에는 집계 수치만 남김.
+- 측정은 사용자가 창에서 `시작`을 누른 뒤에만 카메라를 열었고 영상은 저장하지 않았다(두 번, 각 약 80초).
+- E2E 임시 프로필과 `app/e2e-results/` 삭제함.
+- 사용자가 직접 실행한 배포 빌드(`%APPDATA%\ReFocus`)는 건드리지 않았다. 새 규칙은 앱을 다시 시작해야 적용된다.

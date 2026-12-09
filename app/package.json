@@ -1,0 +1,42 @@
+{
+  "name": "refocus",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ReFocus — 잠깐 졸아도, 배움은 놓치지 않도록.",
+  "main": "dist-electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "build:renderer": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "npm run build:renderer && npm run build:electron",
+    "start": "npm run build && electron .",
+    "start:dev": "npm run build && cross-env REFOCUS_BUILD=dev electron .",
+    "preview:ui": "vite",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json",
+    "test": "vitest run",
+    "e2e": "npm run build && playwright test"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.1",
+    "pretendard": "1.3.9",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@testing-library/react": "16.3.3",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/ws": "^8.5.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "cross-env": "^10.0.0",
+    "electron": "45.6.2",
+    "esbuild": "0.28.2",
+    "jsdom": "31.0.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

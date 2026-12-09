@@ -1,0 +1,24 @@
+# dependencies / environments
+node_modules/
+backend/.venv/
+__pycache__/
+*.pyc
+
+# build output
+app/dist/
+app/dist-electron/
+app/e2e-results/
+app/test-results/
+app/playwright-report/
+
+# local models (prepared with backend/scripts/prepare_models.py)
+backend/models/
+
+# never commit user data, recordings or secrets
+*.db
+*.db-wal
+*.db-shm
+*.wav
+!backend/fixtures/lecture_ko.wav
+.env
+.env.*

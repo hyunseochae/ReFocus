@@ -1,0 +1,142 @@
+"""Design constants from the spec (v1.1). Thresholds are *initial design values* (PRD 5.3) —
+change them only together with docs/DECISION.md and the boundary tests."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+# --- Vision (FR-08, FR-11, FR-12, FR-13) -------------------------------------------------
+CAMERA_WIDTH = 640
+CAMERA_HEIGHT = 480
+CAMERA_FPS = 15
+MIN_CONFIDENCE = 0.7
+MAX_FRAME_GAP_MS = 250
+
+# Eye closure. r = EAR / personal open-eye EAR. Re-tuned 2026-12-09 from a real-face
+# measurement (DECISION D-23): with a laptop camera above the screen the working gaze sits
+# at r ~ 0.75, a closed eye at r ~ 0.05, so the v1.1 design values (0.55/0.60/0.65, reopen
+# 0.80) kept a blink "closed" for seconds.
+CLOSE_THRESHOLDS = {"low": 0.30, "standard": 0.35, "high": 0.42}  # r below -> lid closed
+REOPEN_RATIO = 0.55  # r at or above -> clearly open
+CLOSE_BRIDGE_MS = 150  # a closure survives shorter non-closed flickers; longer ones end it
+BLINK_IGNORE_MS = 200
+SUSPECT_MS = 800
+CONFIRM_MS = 2000
+
+# When the lids cannot be observed (D-24). Looking down at the keyboard or desk hides the
+# eye from a camera above the screen: EAR is the same as with closed eyes.
+HEAD_LOW_DEG = 8.0  # head this far below the recent open-eye pose -> lids not observable
+OPEN_POSE_WINDOW_MS = 60_000  # the open-eye pose follows posture over this window
+OPEN_POSE_PERCENTILE = 0.90
+OPEN_POSE_SAMPLE_MS = 200
+INPUT_ACTIVE_MS = 3000  # keyboard / mouse used this recently -> the user is working, not dozing
+INPUT_AWAKE_MS = 3000  # continuous input for this long during an alert counts as awake
+INPUT_CONTINUOUS_MS = 1000
+TURNED_YAW_DEG = 40.0  # face turned further than this -> eyes not judged, but not "absent"
+# Head down with closed-looking lids, no input, without once looking up: slow path (D-25).
+# Writing or reading on the desk looks the same to the camera, so this waits much longer
+# than the 2.0 s used where the eyes are visible.
+HEAD_DOWN_CONFIRM_MS = {"low": 60_000, "standard": 30_000, "high": 15_000}
+HEAD_DOWN_GAP_MS = 2000  # the face may drop out briefly at steep angles
+HEAD_DOWN_MUTE_MS = 10 * 60_000  # after the user answers "false alarm" to a head-down alert
+
+NOD_DROP_DEG = 15.0  # below the open-eye pose by this much = dropped
+NOD_RETURN_DEG = 7.5  # back within this = returned (DECISION D-04)
+NOD_WINDOW_MS = 10_000
+NOD_CLOSURES = 3
+
+UNRECOGNIZED_MS = 2000
+AWAY_MS = 15_000
+
+# --- Calibration (FR-10) -----------------------------------------------------------------
+CALIB_OPEN_MS = 15_000
+CALIB_BLINK_MS = 5_000
+CALIB_MIN_VALID_RATIO = 0.80
+
+# --- Alerts (FR-18..FR-21) ---------------------------------------------------------------
+STAGE_MOBILE_2_MS = 10_000
+STAGE_PC_MS = 20_000
+NO_RESPONSE_MS = 60_000
+COOLDOWN_MS = 60_000
+AWAKE_HOLD_MS = 3000
+PUSH_TTL_S = 30
+PUSH_TIMEOUT_S = 5.0
+
+# --- Audio (FR-09, FR-22..FR-24) ---------------------------------------------------------
+SAMPLE_RATE = 16_000
+CHUNK_SAMPLES = SAMPLE_RATE  # 1-second RAM chunks
+BUFFER_CHOICES_MIN = (5, 10, 15)
+DEFAULT_BUFFER_MIN = 10
+MIC_STALL_MS = 1500
+MIC_REOPEN_EVERY_MS = 2000
+
+# --- Recovery jobs (FR-25..FR-27, FR-34) -------------------------------------------------
+MAX_PENDING_JOBS = 3
+RETRY_DELAYS_S = (5, 30)  # used when the response has no Retry-After
+MAX_AUTO_RETRIES = 2
+UNCERTAIN_LOGPROB = -1.0
+STT_MODEL = "small"
+STT_LANGUAGE = "ko"
+DEFAULT_SUMMARY_MODEL = "gpt-6.1-terra"
+# USD per 1M tokens (PRD 21). Re-check provider pricing before release.
+PRICE_INPUT_PER_M = 1.0
+PRICE_OUTPUT_PER_M = 5.0
+DEFAULT_MONTHLY_BUDGET_USD = 3.0
+ESTIMATED_REQUEST_USD = 0.009
+SUMMARY_TIMEOUT_S = 90.0
+
+# --- Storage (FR-33) ---------------------------------------------------------------------
+MIN_FREE_BYTES = 500 * 1024 * 1024
+QUOTA_BYTES = 2 * 1024 * 1024 * 1024
+RETENTION_CHOICES = (1, 7, 30)
+DEFAULT_RETENTION_DAYS = 7
+
+# --- Process -----------------------------------------------------------------------------
+HEARTBEAT_S = 2.0
+TICK_S = 0.05
+PREVIEW_FPS = 10
+AUTH_HEADER = "x-refocus-token"
+
+
+@dataclass(frozen=True)
+class Paths:
+    data_dir: Path
+    model_dir: Path
+
+    @property
+    def db(self) -> Path:
+        return self.data_dir / "refocus.db"
+
+    @property
+    def clips(self) -> Path:
+        return self.data_dir / "clips"
+
+    @property
+    def logs(self) -> Path:
+        return self.data_dir / "logs"
+
+    @property
+    def face_model(self) -> Path:
+        return self.model_dir / "face_landmarker.task"
+
+    @property
+    def stt_model(self) -> Path:
+        return self.model_dir / f"faster-whisper-{STT_MODEL}"
+
+    def ensure(self) -> None:
+        for p in (self.data_dir, self.clips, self.logs):
+            p.mkdir(parents=True, exist_ok=True)
+
+
+def default_model_dir() -> Path:
+    env = os.environ.get("REFOCUS_MODEL_DIR")
+    if env:
+        return Path(env)
+    return Path(__file__).resolve().parent.parent / "models"
+
+
+def build_mode() -> str:
+    """'dev' enables FR-36 simulation routes. Anything else is a release build."""
+    return "dev" if os.environ.get("REFOCUS_BUILD") == "dev" else "release"
