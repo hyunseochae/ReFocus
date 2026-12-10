@@ -62,3 +62,8 @@ cd ../app && npm run typecheck && npm test && npm run e2e
 - 측정은 사용자가 창에서 `시작`을 누른 뒤에만 카메라를 열었고 영상은 저장하지 않았다(두 번, 각 약 80초).
 - E2E 임시 프로필과 `app/e2e-results/` 삭제함.
 - 사용자가 직접 실행한 배포 빌드(`%APPDATA%\ReFocus`)는 건드리지 않았다. 새 규칙은 앱을 다시 시작해야 적용된다.
+
+## 2026-12-10 세션 정리 기록 (문서 작업)
+
+- 문서만 바꿨다: `docs/DECISION.md` 형식 변경, `different.md`·`PROGRESS.md`에 그 사실 반영.
+- 세션 초반에 dev 빌드를 격리 프로필(`%TEMP%\refocus-paste-probe-*`, 가상 입력·메모리 키 저장소)로 네 번 띄웠다가 닫았다. 임시 프로필과 남은 프로세스가 없음을 확인함. 실제 카메라·마이크·외부 API는 쓰지 않았다.

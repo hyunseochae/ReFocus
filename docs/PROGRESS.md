@@ -121,6 +121,16 @@ PRD 7장 기준으로 **출시 보류** 상태다.
 2. `docs/TASK.md`의 TASK-001(모바일 PoC)을 승인하고 `TEST_PLAN.md` "실물 시험" 순서대로 수행한다.
 3. 결과(PASS/FAIL/BLOCKED)와 증거 위치를 이 파일에 적는다. 실패는 `HARNESS.md` 18장 양식으로 기록한다.
 
+## 문서 작업 (2026-12-10)
+
+- `docs/DECISION.md`를 표 형식에서 항목별 형식(Decision ID / Related Requirement / Issue / Options /
+  Decision / Reason / Impact / Status + Revisit)으로 다시 썼다. D-01~D-27의 내용은 그대로이고 번호 표기만
+  `DEC-0NN`으로 바뀌었다(코드 주석의 `D-NN`과 같은 번호).
+- `different.md`에 번호 없이 있던 결정 15건을 DEC-028~DEC-042로 옮겨 적었다. 새 항목의 사실은 코드와 대조했다.
+- **Status는 42건 모두 확인 대기다.** PRD 작성자가 승인·수정 필요를 정해야 한다. 먼저 볼 것은
+  DEC-019, 024, 025, 032, 034, 036.
+- 코드·시험은 바꾸지 않았고 자동 시험도 다시 돌리지 않았다. 위 시험 결과 표는 2026-12-09 기준 그대로다.
+
 ## 이번 세션에서 고친 결함 (재발 방지용)
 
 | 증상 | 원인 | 수정 |
