@@ -44,6 +44,7 @@ fixture·측정 절차·실물 증거. 자동 시험과 실물 시험의 증거�
 | 감지 확인 창 (DEC-043, T 번호 없음) | `backend/tests/test_check.py`, `app/src/check/check.test.tsx`, `app/e2e/check.spec.ts` |
 | 미리보기 영상 (DEC-008, T 번호 없음) | `backend/tests/test_preview_image.py` — 축소·좌우 반전, 두 화면이 열려 있을 때만 요청, 데이터 폴더에 흔적 없음 |
 | 화면 규칙(오버레이 키, NULL 각성 시간, 단계 표시 등) | `app/src/screens/screens.test.tsx`, `app/src/lib/*.test.ts` |
+| 설치 파일 (DEC-045, T 번호 없음) | `backend/scripts/build_runtime.py --check`(묶음 자체 점검), `app/e2e-packaged/packaged.spec.ts`(`npm run e2e:packaged`) |
 
 ## E2E가 실제로 확인하는 것
 
@@ -60,7 +61,13 @@ fixture·측정 절차·실물 증거. 자동 시험과 실물 시험의 증거�
 시험 모드에서 카메라만 켜짐·영상과 특징점이 이 창에만 도착(메인 창에는 0) → 아래 보기는 보류 → 눈 감김 2초는 창에만 확정(세션·이벤트·경고 창 0) →
 세션 시작 시 카메라를 넘기고 실제 판정 표시 → 세션 종료 뒤 카메라를 스스로 다시 켜지 않음 → 창을 닫으면 카메라 해제 → 트레이 메뉴로도 열림.
 
-E2E가 확인하지 **못하는** 것: 네이티브 트레이 클릭, 실제 다른 앱 위에 뜨는지, 실제 카메라·마이크, 실제 푸시.
+`e2e-packaged/packaged.spec.ts` — **패키징된 `ReFocus.exe`**(`release/win-unpacked` 또는 `REFOCUS_PACKAGED_EXE`로 지정한 설치본), 격리 프로필, 입력 없음:
+backend가 앱 안의 `resources\python\python.exe`로 뜸 → 배포 빌드·IDLE·음성 모델 `ready`·카메라와 마이크 꺼짐·오류 0 →
+`devtools.py` 없음, `dev.*` 404, 시험 훅 없음 → 첫 화면 표시 → 자료가 프로필에 생김 → 종료 뒤 backend 프로세스 0.
+설치 파일을 만들 때는 그 전에 묶음 자체 점검이 돈다: 필요한 모듈 import, 빈 그림에 얼굴 모델, 합성 음성의 CPU 전사,
+GPU 우선 요청이 CPU로 넘어가는지, backend 서버의 기동·응답·종료. **둘 다 카메라·마이크를 열지 않는다** — 설치본의 실제 수집은 사람이 확인한다.
+
+E2E가 확인하지 **못하는** 것: 네이티브 트레이 클릭, 실제 다른 앱 위에 뜨는지, 실제 카메라·마이크, 실제 푸시, 다른 PC에서의 설치.
 
 ## 실물 시험 (Hardware — 사람이 수행)
 

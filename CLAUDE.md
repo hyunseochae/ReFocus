@@ -23,6 +23,7 @@ backend/tests/     Pytest (Unit · Integration) — 가짜 시계, 합성 특징
 app/electron/      Electron main(트레이·창·전원·IPC 경계) · preload
 app/src/           React UI (S01~S15) · shared/contract.ts = UI↔main↔backend 계약
 app/e2e/           Playwright Electron E2E (dev 빌드, 시뮬레이션 입력)
+app/e2e-packaged/  패키징된 앱 기동 시험 (release/win-unpacked 또는 설치본, 입력 없음)
 
 감지 확인 창(DEC-043)은 디렉터리를 따로 둔다 — 이 창의 코드는 여기에만 넣는다:
 backend/refocus/check/   시험 모드 상태와 창에 보내는 판정 payload
@@ -43,6 +44,8 @@ npm run typecheck && npm test                  # 타입 · Vitest
 npm run e2e                                    # 빌드 후 Electron E2E
 npm start                                      # 배포 모드 실행 (실제 장치·실제 API)
 npm run start:dev                              # dev 빌드 (FR-36 시뮬레이션 패널, 별도 프로필)
+npm run dist                                   # 설치 파일 → release/ReFocus-Setup-<버전>.exe (DEC-045)
+npm run dist:dir && npm run e2e:packaged       # 설치 파일 없이 묶음만 만들어 기동 시험
 ```
 
 ## 범위

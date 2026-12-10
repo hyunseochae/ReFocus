@@ -1,6 +1,6 @@
 # ReFocus — 환경
 
-OS·런타임·lockfile·모델 해시와, 이 PC에서 실제로 잰 값. 기록일 2026-12-09.
+OS·런타임·lockfile·모델 해시와, 이 PC에서 실제로 잰 값. 기록일 2026-12-09, 설치 파일 항목은 2026-12-10.
 
 ## 기준 장비 (I0에서 확인)
 
@@ -26,6 +26,7 @@ OS·런타임·lockfile·모델 해시와, 이 PC에서 실제로 잰 값. 기�
 | faster-whisper / CTranslate2 | 1.2.1 / 4.9.2 | |
 | CUDA 런타임 (pip) | nvidia-cublas-cu12 12.9.2.10, nvidia-cudnn-cu12 9.29.0.40 | 없으면 CPU int8로 동작 |
 | keyring | 25.7.0 | WinVaultKeyring (Windows 자격 증명 관리자) |
+| electron-builder | 26.18.0 | 설치 파일 빌드 전용(devDependency). NSIS 3.0.4.1 |
 
 고정 파일: `backend/requirements.txt`(직접 의존성), `backend/requirements-gpu.txt`(선택),
 `backend/requirements.lock`(pip freeze), `app/package-lock.json`.
@@ -63,6 +64,39 @@ npm ci
 
 키 입력은 앱의 S02/S14에서 한다. Pushover 사용자 키·앱 토큰, OpenAI API 키는 자격 증명 관리자에만 저장된다.
 
+## 설치 파일 (DEC-045)
+
+```bash
+cd app
+npm run dist          # release/ReFocus-Setup-<버전>.exe  (이 PC에서 약 11분)
+npm run dist:dir      # release/win-unpacked 만 (설치 파일 없이, 약 3분)
+npm run e2e:packaged  # 패키징된 ReFocus.exe 기동 시험. 설치본은 REFOCUS_PACKAGED_EXE로 지정
+```
+
+`npm run dist`는 UI·main 빌드 → `backend/scripts/build_runtime.py`(묶음 만들기 + 자체 점검) → 아이콘 → electron-builder 순서로 돈다.
+`backend/.venv`와 `backend/models`가 준비돼 있어야 하고, 처음 한 번은 Electron·NSIS를 내려받느라 인터넷이 필요하다.
+`app/stage/`(묶음)와 `app/release/`(산출물)는 git에 올리지 않는다.
+
+| 설치 파일에 담기는 것 | 크기 (풀린 상태) | 출처 |
+| --- | --- | --- |
+| Electron 45.6.2 셸 + `app.asar`(UI·main) | 약 330 MB | `app/dist`, `app/dist-electron` |
+| Python 3.11.9 인터프리터·표준 라이브러리·site-packages | 688 MB | venv를 만든 Python과 `backend/.venv`. `nvidia-*`·pytest·pip·setuptools 제외 |
+| `backend/refocus` | 0.6 MB | `devtools.py` 제외 |
+| 모델 2종 | 490 MB | `backend/models` (`.cache` 제외) |
+| 제3자 고지·SBOM | — | 빌드할 때 패키지 메타데이터에서 생성. `release/`에도 복사된다 |
+
+| 항목 | 값 |
+| --- | --- |
+| 설치 파일 | `ReFocus-Setup-0.1.0.exe`, 693,500,452 B, sha256 `2d8bf70499fd7461ada1ac4d51e3e584b583fba8718080f0dc2e29137cfe0709` (2026-12-10 빌드. 다시 빌드하면 해시가 달라진다) |
+| 설치 위치 | `%LOCALAPPDATA%\Programs\refocus` (사용자별, 관리자 권한 불필요), 9,637개 파일 약 1.5 GB |
+| 자료 위치 | `npm start`와 같은 `%APPDATA%\ReFocus\data`. 키는 자격 증명 관리자의 `ReFocus` |
+| 설치에 걸린 시간 | 104초, 357초 — 두 번 재서 크게 달랐다. 원인은 확인하지 않았다 (이 PC, 무인 설치 `/S`) |
+| 설치본 기동 | 기동 시험 한 번에 7.8초(설치 직후 첫 실행), 4.6초(두 번째). 실행 뒤 프로그램 폴더의 파일 수·크기·시간 변화 없음 |
+| 설치본의 전사 | 항상 CPU int8. 54.5초 합성 음성에 9~13초(모델 적재 포함, 묶음 자체 점검 기준) |
+
+설치본의 Python은 `python311._pth`로 격리돼 `PYTHON*` 환경 변수를 읽지 않는다. 그래서 main이 `-u`를 인자로 준다.
+`REFOCUS_*` 변수는 그대로 backend에 전달된다(`REFOCUS_USER_DATA`로 프로필을 격리해 시험할 수 있다).
+
 ## 이 PC에서 잰 값
 
 조건을 함께 읽을 것. PRD 7장의 목표 달성 선언이 아니다.
@@ -87,4 +121,13 @@ npm ci
 - backend에 stdin 파이프를 물려 블로킹으로 읽으면 Windows에서 자식 프로세스(STT worker)가 시작 중에 멈춘다. stdin은 `ignore`로 둔다 (D-13).
 - 카메라 이름은 느린 OS 조회라서 백그라운드로 가져와 캐시한다. 카메라 열기는 이를 기다리지 않는다.
 - 콘솔이 cp949면 `•` 같은 문자를 출력하다 실패한다. 스크립트는 `PYTHONIOENCODING=utf-8`로 실행한다.
-- 설치 프로그램(패키징, Python 번들)은 아직 없다. 지금은 저장소에서 실행한다 (D-20).
+- 설치 파일에는 **코드 서명이 없다.** 내려받은 파일을 처음 실행하면 SmartScreen 경고가 뜬다 (DEC-045).
+- NSIS 설치는 파일 시간을 보존하지 않는다(설치된 파일이 전부 같은 시각으로 찍힌다 — 확인함). 시간 기준 바이트코드(`.pyc`)를 실으면 설치본이 첫 실행 때 전부 다시 컴파일해
+  프로그램 폴더에 쓴다. 그래서 묶음은 해시 기준(unchecked-hash)으로 컴파일하고, 컴파일러 자신이 남기는 시간 기준 파일이
+  섞이지 않게 `-B -f`로 돌린다. 빌드 스크립트가 섞였는지와, 자체 점검 뒤 묶음 폴더가 바뀌지 않았는지를 검사한다.
+- electron-builder의 NSIS 틀은 설치 파일 사본을 `%LOCALAPPDATA%\refocus-updater`에 남기고 제거할 때도 지우지 않는다(자동 업데이트용).
+  `app/scripts/installer.nsh`가 설치 직후와 제거 때 지운다.
+- `msvcp140.dll`·`msvcp140_1.dll`은 어떤 패키지도 가져오지 않는다. 빌드 스크립트가 빌드 PC의 System32에서 복사해 넣는다.
+  나머지 외부 DLL 40개는 Windows 구성 요소인데, 그중 `mf.dll`·`mfplat.dll`·`mfreadwrite.dll`(OpenCV가 요구)은
+  Windows N·KN 에디션에 기본으로 없다. 그 에디션에서는 미디어 기능 팩이 필요할 것으로 보인다(확인하지 않음).
+- 설치 파일은 **빌드한 이 PC에서만** 설치해 봤다. Python·VC++ 런타임이 없는 깨끗한 PC에서는 확인하지 못했다.

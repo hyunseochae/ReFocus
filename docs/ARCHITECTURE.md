@@ -86,6 +86,9 @@ SQLite(WAL) + clips/*.wav           Electron userData/data 아래
 - main: 명령 이름을 화이트리스트로 확인하고 식별자를 `^[A-Za-z0-9_-]{1,80}$`로 검사한 뒤 경로에 넣는다.
   `dev.*`는 배포 빌드에서 backend에 닿기 전에 거절한다. 패키징된 앱은 항상 배포 빌드다.
 - backend: 토큰 없는 요청은 HTTP·WebSocket 모두 401. `devtools`는 `REFOCUS_BUILD=dev`일 때만 import된다.
+- 설치본(DEC-045): main은 `resources\python\python.exe`만 실행하고 PATH의 Python으로 넘어가지 않는다. 그 인터프리터는
+  `python311._pth` 때문에 `PYTHON*` 환경 변수·레지스트리·사용자 site-packages를 읽지 않는다. `devtools.py`는 실려 있지 않다.
+  프로그램 폴더에는 쓰지 않고, 자료는 전부 `%APPDATA%\ReFocus\data`에 둔다.
 
 ## 계약
 

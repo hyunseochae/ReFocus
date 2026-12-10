@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "ReFocus — 잠깐 졸아도, 배움은 놓치지 않도록.",
+  "author": "ReFocus",
   "main": "dist-electron/main.cjs",
   "type": "module",
   "scripts": {
@@ -14,7 +15,10 @@
     "preview:ui": "vite",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json",
     "test": "vitest run",
-    "e2e": "npm run build && playwright test"
+    "e2e": "npm run build && playwright test",
+    "dist": "node scripts/package.mjs",
+    "dist:dir": "node scripts/package.mjs --dir",
+    "e2e:packaged": "playwright test -c playwright.packaged.config.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.1",
@@ -33,6 +37,7 @@
     "@vitejs/plugin-react": "6.3.1",
     "cross-env": "^10.0.0",
     "electron": "45.6.2",
+    "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "jsdom": "31.0.1",
     "typescript": "7.0.2",

@@ -9,6 +9,19 @@
 `TASK-002 감지 확인 창`은 사용자가 직접 요청해 2026-12-10에 구현을 마쳤다(DEC-043). 자동 시험은 통과했고,
 **실제 얼굴로 쓰는 확인은 사용자 몫으로 남아 있다.** 그 결과에 따라 책상을 볼 때의 오탐(아래 `PROGRESS.md`)을 다룬다.
 
+`TASK-003 설치 파일`은 사용자가 2026-12-10에 직접 요청했다("배포해야 한다는데 — 설치 가능한 파일로 만들어 줘").
+DEC-020이 "배포 준비 태스크가 승인될 때"로 미뤄 둔 일이다. 구성은 DEC-045.
+
+| 항목 | 내용 |
+| --- | --- |
+| 범위 | electron-builder(NSIS) 설치 파일, Python 런타임·패키지·모델 포함, 제3자 고지·SBOM 자동 생성 |
+| 변경 경로 | `backend/scripts/build_runtime.py`·`check_runtime.py`, `app/scripts/package.mjs`·`make-icon.mjs`, `app/electron-builder.yml`, `app/e2e-packaged/`, `app/electron/main.ts`(설치본의 backend·Python 경로), 문서 |
+| 완료 조건 | 설치 파일이 만들어지고, 묶음 자체 점검과 패키징된 앱 기동 시험이 통과하며, 설치 → 기동 → 제거가 빌드 PC에서 확인됨 |
+| 제외 | 코드 서명, 자동 업데이트, GPU(CUDA) 포함, 제거 시 자료 삭제 화면, 다른 PC에서의 설치 시험 |
+| 판정에 미치는 영향 | 없음. 설치 파일이 생겼다고 FR 판정이나 **출시 보류**가 바뀌지 않는다. Hardware 시험은 그대로 BLOCKED다 |
+
+결과와 남은 확인은 `PROGRESS.md` "설치 파일".
+
 ## 다음 후보 — 승인 필요
 
 ### TASK-001 · P1 모바일 우선 PoC (실물)

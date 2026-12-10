@@ -11,5 +11,5 @@
     "esModuleInterop": true,
     "resolveJsonModule": true
   },
-  "include": ["electron", "src/shared", "e2e", "playwright.config.ts"]
+  "include": ["electron", "src/shared", "e2e", "e2e-packaged", "playwright.config.ts", "playwright.packaged.config.ts"]
 }

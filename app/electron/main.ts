@@ -26,7 +26,8 @@ const MISSED_BEATS = 3;
 // A packaged app is always a release build: simulation cannot be switched on in the field (T-36).
 const BUILD: 'dev' | 'release' = !app.isPackaged && process.env.REFOCUS_BUILD === 'dev' ? 'dev' : 'release';
 const APP_ROOT = path.resolve(__dirname, '..');
-const BACKEND_DIR = path.resolve(APP_ROOT, '..', 'backend');
+// Installed app: the backend, its own Python and the models sit next to app.asar (DEC-045).
+const BACKEND_DIR = app.isPackaged ? path.join(process.resourcesPath, 'backend') : path.resolve(APP_ROOT, '..', 'backend');
 
 // Simulated runs live in their own profile and database, apart from real records (FR-36).
 if (process.env.REFOCUS_USER_DATA) app.setPath('userData', path.resolve(process.env.REFOCUS_USER_DATA));
@@ -84,6 +85,8 @@ function ringIcon(size: number, [r, g, b]: [number, number, number], filled = fa
 
 // ---------------------------------------------------------------------------- backend process
 function pythonPath(): string {
+  // The installed app runs only the interpreter it was shipped with, never one found on the PC.
+  if (app.isPackaged) return path.join(process.resourcesPath, 'python', 'python.exe');
   const venv = path.join(BACKEND_DIR, '.venv', 'Scripts', 'python.exe');
   return fs.existsSync(venv) ? venv : 'python';
 }
@@ -107,7 +110,8 @@ function startBackend(): Promise<void> {
       delete env.REFOCUS_SECRET_STORE;
     }
     // stdin is not a pipe on purpose: an inherited stdin pipe stalls the worker process on Windows.
-    const child = spawn(pythonPath(), ['-m', 'refocus.server'], { cwd: BACKEND_DIR, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // -u: the shipped interpreter ignores PYTHON* variables, so unbuffered output is asked for here too.
+    const child = spawn(pythonPath(), ['-u', '-m', 'refocus.server'], { cwd: BACKEND_DIR, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     backend = child;
     let settled = false;
     let buffered = '';

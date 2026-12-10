@@ -11,6 +11,10 @@ app/e2e-results/
 app/test-results/
 app/playwright-report/
 
+# installer build (npm run dist): staged Python runtime and the installer itself
+app/stage/
+app/release/
+
 # local models (prepared with backend/scripts/prepare_models.py)
 backend/models/
 

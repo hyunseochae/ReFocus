@@ -1,0 +1,56 @@
+# Windows installer (DECISION DEC-045). Build it with `npm run dist`: that stages the backend
+# and its Python runtime into stage/ first, and this file only packs what is already there.
+appId: app.refocus.desktop
+productName: ReFocus
+copyright: ReFocus
+directories:
+  output: release
+  buildResources: stage
+asar: true
+npmRebuild: false
+publish: null
+compression: normal
+electronLanguages: [ko, en-US]
+
+# The renderer and the main process are already bundled by Vite and esbuild.
+files:
+  - dist/**
+  - dist-electron/**
+  - package.json
+  - "!node_modules"
+
+extraResources:
+  - from: stage/python
+    to: python
+  - from: stage/backend
+    to: backend
+  # Models are never downloaded at run time, so they travel with the installer.
+  - from: ../backend/models
+    to: backend/models
+    filter:
+      - face_landmarker.task
+      - faster-whisper-small/config.json
+      - faster-whisper-small/model.bin
+      - faster-whisper-small/tokenizer.json
+      - faster-whisper-small/vocabulary.txt
+  - from: stage/licenses
+    to: licenses
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: stage/icon.ico
+
+# Per-user, no administrator rights. Uninstalling keeps %APPDATA%\ReFocus (records and clips):
+# the user deletes those from the app's own settings screen.
+nsis:
+  oneClick: true
+  perMachine: false
+  artifactName: ReFocus-Setup-${version}.${ext}
+  shortcutName: ReFocus
+  uninstallDisplayName: ReFocus
+  deleteAppDataOnUninstall: false
+  differentialPackage: false
+  # Removes the installer copy electron-builder leaves in %LOCALAPPDATA%\refocus-updater.
+  include: scripts/installer.nsh
