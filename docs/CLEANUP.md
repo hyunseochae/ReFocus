@@ -89,3 +89,17 @@ cd ../app && npm run typecheck && npm test && npm run e2e
 - Pushover 키가 저장소에 올라갔는지 사용자 요청으로 점검했다: 모든 git 객체·프로젝트 파일·앱 데이터에서 유무만 확인했고 값은 출력하지 않았다. 저장소에는 없다.
 - **정리 시점에 앱이 실행 중이다.** 사용자 요청("재시작")으로 띄운 배포 빌드(`%APPDATA%\ReFocus`, 12:29 시작)이고 사용자가 쓰고 있어 닫지 않았다. 체크리스트 2번(남은 프로세스·카메라 표시등)은 사용자가 트레이에서 종료한 뒤에야 충족된다.
 - 이 세션에서 실제 카메라·마이크를 연 것은 사용자가 그 앱에서 직접 한 조작뿐이다. Pushover·OpenAI는 호출하지 않았다.
+
+## 2026-12-10 세션 정리 기록 (설치 파일 · DEC-045)
+
+- 설치 파일을 두 번 빌드했고(리허설, 최종) 각각 이 PC에 무인 설치 → 기동 시험 → 무인 제거를 했다. 정리 시점에 설치 폴더(`%LOCALAPPDATA%\Programs\refocus`),
+  바탕 화면·시작 메뉴 바로 가기, 제거 항목이 **남아 있지 않음**을 확인함. 지금 이 PC에 ReFocus는 설치돼 있지 않다.
+- 리허설 설치가 남긴 `%LOCALAPPDATA%\refocus-updater\installer.exe`(693 MB)는 직접 지웠다. 최종본은 스스로 지운다(`installer.nsh`).
+- 사용자 프로필 `%APPDATA%\ReFocus`는 설치·제거 전후 파일 수·크기·최근 수정 시각만 비교했고 같았다. 내용은 읽지 않았다.
+  기동 시험은 전부 격리 프로필(`%TEMP%\refocus-e2e-*`)이었다. 다만 패키징된 앱은 배포 빌드라 자격 증명 관리자의 `ReFocus` 항목 **유무**를 읽는다(값은 화면에도 기록에도 나오지 않는다).
+- E2E 전체 1회 + 기준 시나리오 단독 1회, 패키징 기동 시험 5회. `%TEMP%\refocus-e2e-*` 4개, `app/e2e-results/`, 작업용 임시 파일을 삭제함.
+- 남은 Electron·ReFocus·python 프로세스 없음. 자격 증명 관리자에 시험 항목(`selftest`) 없음.
+- 실제 카메라·마이크·Pushover·OpenAI는 쓰지 않았다. 묶음 자체 점검의 얼굴 모델은 빈 그림, 음성 모델은 합성 음성 fixture로 돌렸다.
+- **남겨 둔 것:** `app/stage/`(묶음 약 690 MB)와 `app/release/`(설치 파일 694 MB, 풀린 앱 1.5 GB). 둘 다 `.gitignore`에 있고 `npm run dist`로 다시 만들 수 있다. 설치 파일을 다른 곳에 옮긴 뒤에는 지워도 된다.
+- 패키징 도구(electron-builder 26.18.0)를 `app/`의 devDependency로 추가했다(`package.json`, `package-lock.json`). 빌드 때 Electron·NSIS·7zip을 `%LOCALAPPDATA%\electron-builder\Cache`와 `%LOCALAPPDATA%\electron\Cache`에 내려받았고 그대로 두었다.
+- 사용자 요청으로 `feature/installer` 브랜치에 커밋해 올렸다. **`main`에는 병합하지 않았다** — 다른 PC·실제 카메라로 확인하기 전의 작업이다.
