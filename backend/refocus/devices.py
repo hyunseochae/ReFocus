@@ -67,7 +67,7 @@ def head_angles(matrix: np.ndarray) -> tuple[float, float]:
 def features_from_result(result: Any, t_ms: int, width: int, height: int) -> tuple[Frame, dict]:
     """Landmarker result -> (Frame, preview). The image itself is not used past this point."""
     faces = result.face_landmarks or []
-    empty = {"valid": False, "reason": "no_face", "points": [], "eyes": _PREVIEW_EYES, "r": None, "ear": None, "pitch_deg": None}
+    empty = {"valid": False, "reason": "no_face", "points": [], "eyes": _PREVIEW_EYES, "r": None, "ear": None, "pitch_deg": None, "yaw_deg": None}
     if len(faces) == 0:
         return Frame.invalid(t_ms, "no_face"), empty
     if len(faces) > 1:
@@ -78,7 +78,7 @@ def features_from_result(result: Any, t_ms: int, width: int, height: int) -> tup
     for idx in _PREVIEW_ORDER:
         points.append(round(1.0 - float(lm[idx].x), 4))  # mirrored for a selfie view
         points.append(round(float(lm[idx].y), 4))
-    preview = {"valid": True, "reason": None, "points": points, "eyes": _PREVIEW_EYES, "r": None, "ear": None, "pitch_deg": None}
+    preview = {"valid": True, "reason": None, "points": points, "eyes": _PREVIEW_EYES, "r": None, "ear": None, "pitch_deg": None, "yaw_deg": None}
 
     ear_a, ear_b = _eye_ear(pts, _EYE_A), _eye_ear(pts, _EYE_B)
     if ear_a is None or ear_b is None:
@@ -88,6 +88,7 @@ def features_from_result(result: Any, t_ms: int, width: int, height: int) -> tup
         return Frame.invalid(t_ms, "low_confidence"), {**preview, "valid": False, "reason": "low_confidence"}
     pitch, yaw = head_angles(np.asarray(matrices[0]))
     preview["pitch_deg"] = round(pitch, 1)
+    preview["yaw_deg"] = round(yaw, 1)
     if abs(yaw) > config.TURNED_YAW_DEG:
         # Looking far to the side (e.g. at a teacher): the far eye is hidden. The face is
         # there, so this is "not judged", never "absent".

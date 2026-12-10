@@ -23,6 +23,7 @@ from typing import Any, Callable
 from . import config
 from .alerts import ALERT_MESSAGE, ALERT_MESSAGE_REPEAT, STAGES, TEST_MESSAGE, AlertPlan, PushResult
 from .audio_ring import SAMPLES_PER_MS, AudioRing, ClipRecorder, SealedAudio, write_wav_atomic
+from .check import CheckProbe
 from .clock import Clock, iso
 from .config import Paths
 from .db import Database
@@ -146,6 +147,8 @@ class Orchestrator:
         self._calib: Calibrator | None = None
         self._calib_last: dict | None = None
         self._calib_baseline_tmp: Baseline | None = None
+        # Detection check window: watches the detector, or dry-runs one outside a session.
+        self.check = CheckProbe()
         self._errors: dict[str, dict] = {}
         self._notice: dict | None = None
         self._face = "ok"
@@ -202,6 +205,8 @@ class Orchestrator:
         with self.lock:
             if self.phase == "CALIBRATING":
                 self._end_calibration(None)
+            if self.phase == "CHECKING":
+                self._end_check()
             if self.session is not None:
                 self._stop_session(self.clock.now_ms())
             self._finalize_seals(self.clock.now_ms(), force=True)
@@ -289,6 +294,8 @@ class Orchestrator:
                 self.ring.set_window(patch["buffer_min"])
             if "sensitivity" in patch and self.detector is not None:
                 self.detector.sensitivity = patch["sensitivity"]
+            if "sensitivity" in patch and self.check.detector is not None:
+                self.check.detector.sensitivity = patch["sensitivity"]
             if "retention_days" in patch:
                 self.storage.expire(patch["retention_days"], self.jobs)
             self._mark_dirty()
@@ -549,6 +556,11 @@ class Orchestrator:
                 self._cam_error = code
                 self._set_error("camera_disconnected", code)
                 return
+            if self.phase == "CHECKING":
+                self._end_check()
+                self._cam_error = code
+                self._set_error("camera_disconnected", code)
+                return
             if self.session is None or self.phase not in ACTIVE_PHASES:
                 return
             self._suspend_capture(now, "device")
@@ -562,6 +574,8 @@ class Orchestrator:
         with self.lock:
             if self.phase == "CALIBRATING":
                 return self._command_result()
+            if self.phase == "CHECKING":
+                self._end_check()
             if self.phase != "IDLE":
                 raise ApiError(409, "invalid_state")
             try:
@@ -638,6 +652,9 @@ class Orchestrator:
             if self.session is not None:
                 # A repeated start is the same session, never a second one (FR-01).
                 return self._command_result()
+            if self.phase == "CHECKING":
+                # The check window keeps watching; from here it shows the session's detector.
+                self._end_check()
             if self.phase != "IDLE":
                 raise ApiError(409, "invalid_state")
             baseline = self._load_baseline()
@@ -719,6 +736,8 @@ class Orchestrator:
             now = self.clock.now_ms()
             if self.phase == "CALIBRATING":
                 self._end_calibration(None)
+            elif self.phase == "CHECKING":
+                self._end_check()
             elif self.session is not None and self.phase in ACTIVE_PHASES:
                 self._pause(now, "sleep")
                 self._notice = {"code": "paused_by_sleep", "since_utc": iso(self.clock.utc_now())}
@@ -855,6 +874,18 @@ class Orchestrator:
                     self._calib.feed(frame)
                 self._emit_preview(frame, preview)
                 return
+            if self.phase == "CHECKING":
+                det = self.check.detector
+                if det is None:
+                    return
+                if self.activity is not None and not self.sim_inputs:
+                    frame = replace(frame, input_idle_ms=self.activity())
+                # Dry run: judged exactly like a session, but nothing follows from it —
+                # no event, no alert, no push, no audio, nothing written.
+                out = det.feed(frame)
+                self.check.note(out)
+                self._emit_check(frame, preview, out, det, "dry_run")
+                return
             if self.session is None or self.detector is None or self.phase not in ACTIVE_PHASES:
                 return
             if self.activity is not None and not self.sim_inputs:
@@ -862,6 +893,9 @@ class Orchestrator:
             out = self.detector.feed(frame)
             self._last_frame_ms = frame.t_ms
             self._last_evidence = out.drowsy_evidence
+            if self.check.watching:
+                self.check.note(out)
+                self._emit_check(frame, preview, out, self.detector, "session")
             self._apply_detection(out, frame.t_ms)
 
     def _emit_preview(self, frame: Frame, preview: dict | None) -> None:
@@ -871,11 +905,55 @@ class Orchestrator:
         base = self._load_baseline() if self._calib is None else None
         payload = dict(preview)
         payload["r"] = round(base.ratio(frame.ear), 3) if (base and frame.valid and frame.ear) else None
+        self._send_preview(payload)
+
+    def _send_preview(self, payload: dict) -> None:
         for fn in self._listeners:
             try:
                 fn("preview", payload)
             except Exception:
                 log.exception("listener failed")
+
+    # ================================================================== detection check
+    def check_start(self) -> dict:
+        """Open the stream for the check window. During a session it only watches; with no
+        session it opens the camera for a dry run that records and sends nothing."""
+        with self.lock:
+            if self.phase in ACTIVE_PHASES or self.phase == "CHECKING":
+                self.check.watch()
+                return self._command_result()
+            if self.phase != "IDLE" or self.session is not None:
+                raise ApiError(409, "invalid_state")
+            baseline = self._load_baseline()
+            if baseline is None:
+                raise ApiError(409, "calibration_required")
+            try:
+                self._open_camera()
+            except DeviceError:
+                raise ApiError(409, "camera_unavailable")
+            self.check.begin(baseline, self._setting("sensitivity"), self.clock.now_ms())
+            self.check.watch()
+            self.phase = "CHECKING"
+            return self._command_result()
+
+    def check_stop(self) -> dict:
+        with self.lock:
+            self.check.unwatch()
+            if self.phase == "CHECKING":
+                self._end_check()
+            return self._command_result()
+
+    def _end_check(self) -> None:
+        """Ends a dry run only. A session is never touched from here."""
+        self._close_camera()
+        self.check.end()
+        self.phase = "IDLE"
+        self._mark_dirty()
+
+    def _emit_check(self, frame: Frame, preview: dict | None, out: DetectorOutput, det: Detector, mode: str) -> None:
+        payload = self.check.payload(frame, preview, out, det, mode)
+        if payload is not None:
+            self._send_preview(payload)
 
     def _apply_detection(self, out: DetectorOutput, now: int) -> None:
         if out.face != self._face or out.level != self._level or out.hold != self._hold:
@@ -1126,6 +1204,11 @@ class Orchestrator:
                     self._finish_calibration()
                 else:
                     self._mark_dirty_throttled(now, 250)
+            if self.phase == "CHECKING":
+                if self.check.expired(now):
+                    self._end_check()
+                elif self.check.detector is not None:
+                    self.check.detector.tick(now)
             s = self.session
             if s is not None and self.detector is not None and self.phase in ACTIVE_PHASES:
                 out = self.detector.tick(now)

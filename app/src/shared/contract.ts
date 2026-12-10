@@ -12,8 +12,11 @@ export const CONTRACT_VERSION = 1;
 
 export type Build = 'dev' | 'release';
 
-/** App-level phase. `STOPPED` is a stored session status, not a live phase. */
-export type Phase = 'IDLE' | 'CALIBRATING' | 'MONITORING' | 'ALERTING' | 'PAUSED' | 'DEVICE_ERROR';
+/**
+ * App-level phase. `STOPPED` is a stored session status, not a live phase.
+ * `CHECKING` = the detection check window runs a dry run: camera on, no session, nothing recorded or sent.
+ */
+export type Phase = 'IDLE' | 'CALIBRATING' | 'CHECKING' | 'MONITORING' | 'ALERTING' | 'PAUSED' | 'DEVICE_ERROR';
 
 /** Lecture recording permission, asked per session (FR-32). Anything but `permitted` = detection only. */
 export type RecordingPermission = 'permitted' | 'denied' | 'unknown';
@@ -370,6 +373,46 @@ export interface PreviewFrame {
   r: number | null;
   ear: number | null;
   pitch_deg: number | null;
+  /** Raw head yaw (left / right). Absent in older payloads. */
+  yaw_deg?: number | null;
+  /** Present only on frames sent for the detection check window. */
+  check?: CheckFrame | null;
+}
+
+/**
+ * What the detector made of one frame — shown in the detection check window (DEC-043).
+ * `dry_run`: outside a session; nothing is recorded or sent. `session`: the real session's detector.
+ */
+export interface CheckFrame {
+  mode: 'dry_run' | 'session';
+  level: DetectionView['level'];
+  face: DetectionView['face'];
+  hold: DetectionView['hold'];
+  /** How long the closure being counted has lasted. Confirms at `limits.confirm_ms`. */
+  closed_ms: number;
+  /** How long the head-down, eyes-hidden, hands-off stretch has lasted (slow path). */
+  head_down_ms: number;
+  /** Confirmations since the window started watching. The stream is throttled, so this is a counter, not a flag. */
+  confirmations: number;
+  last_reason: DrowsinessReason | null;
+  /** Head pitch below the recent open-eye pose (positive = lowered). */
+  pitch_down_deg: number | null;
+  /** Time since the last keyboard / mouse input. Elapsed time only. Null = unknown. */
+  input_idle_ms: number | null;
+  /** Session only: no new confirmation for this long after an event ended (FR-14). */
+  cooldown_ms: number;
+  event_open: boolean;
+  sensitivity: Sensitivity;
+  limits: {
+    close_r: number;
+    open_r: number;
+    suspect_ms: number;
+    confirm_ms: number;
+    head_low_deg: number;
+    head_down_confirm_ms: number;
+    turned_yaw_deg: number;
+    input_active_ms: number;
+  };
 }
 
 /** FR-36: dev build only. In a release build every dev.* command rejects with `not_available`. */
@@ -400,6 +443,11 @@ export interface Commands {
   'calibration.start': [void, Snapshot];
   'calibration.cancel': [void, Snapshot];
 
+  /** Detection check: with no session a dry run (camera only, nothing recorded); during a session it only watches. */
+  'check.start': [void, Snapshot];
+  /** Stops the stream. Ends a dry run and releases the camera; never touches a session. */
+  'check.stop': [void, Snapshot];
+
   'devices.list': [void, { cameras: DeviceInfo[]; mics: DeviceInfo[] }];
   'devices.probe_camera': [{ id: string | null }, CameraProbe];
   'devices.probe_mic': [{ id: string | null }, MicProbe];
@@ -424,6 +472,10 @@ export interface Commands {
   'data.delete': [DeleteScope, { accepted: true; pending_files: number }];
 
   'window.show_main': [{ route?: string } | void, { ok: true }];
+  /** Opens (or focuses) the separate detection check window. */
+  'window.show_check': [void, { ok: true }];
+  /** Keeps the detection check window above other apps, or not. */
+  'window.check_pin': [{ on: boolean }, { ok: true }];
   'app.quit': [void, { ok: true }];
 
   'dev.status': [void, DevStatus];
@@ -442,6 +494,8 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   'calibration.prepare',
   'calibration.start',
   'calibration.cancel',
+  'check.start',
+  'check.stop',
   'devices.list',
   'devices.probe_camera',
   'devices.probe_mic',
@@ -460,6 +514,8 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   'history.get',
   'data.delete',
   'window.show_main',
+  'window.show_check',
+  'window.check_pin',
   'app.quit',
   'dev.status',
   'dev.configure',
@@ -491,8 +547,8 @@ export interface BridgeEvents {
 export interface Bridge {
   invoke<K extends CommandName>(name: K, ...payload: Commands[K][0] extends void ? [] : [Commands[K][0]]): Promise<Commands[K][1]>;
   on<E extends keyof BridgeEvents>(event: E, listener: (payload: BridgeEvents[E]) => void): () => void;
-  /** 'main' = dashboard window, 'overlay' = S09 full-screen alert window. */
-  readonly role: 'main' | 'overlay';
+  /** 'main' = dashboard window, 'overlay' = S09 full-screen alert window, 'check' = detection check window. */
+  readonly role: 'main' | 'overlay' | 'check';
 }
 
 declare global {

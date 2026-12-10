@@ -1,0 +1,361 @@
+/* Detection check window (감지 확인 창). The root is `.checkwin` (`.check` already belongs to the
+   device-setup checklist); the parts are prefixed `check-`. */
+
+.checkwin {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  /* The document itself does not scroll (body is fixed); this window scrolls inside its root. */
+  height: 100%;
+  padding: 20px 20px 24px;
+  background: var(--c-bg);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.checkwin > * {
+  flex: none;
+}
+
+.checkwin__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.checkwin__title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--c-ink);
+}
+
+.checkwin__sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--c-ink-3);
+}
+
+.checkwin__foot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+/* ── preview ── */
+
+.check-preview__stage {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  max-height: 300px;
+  width: 100%;
+  background: var(--c-primary-tint);
+  border-radius: var(--radius-m) var(--radius-m) 0 0;
+  overflow: hidden;
+}
+
+.check-preview__stage .landmark-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.check-preview__placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  font-size: 13px;
+  color: var(--c-ink-3);
+}
+
+.check-preview__privacy {
+  margin: 0;
+  padding: 10px 16px 12px;
+  font-size: 12px;
+  color: var(--c-ink-3);
+}
+
+/* ── current judgement ── */
+
+.check-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.check-status__detail {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--c-ink-2);
+}
+
+.check-status__note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--c-ink-3);
+}
+
+.check-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.check-progress__track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--c-neutral-tint);
+  overflow: hidden;
+}
+
+.check-progress__fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.check-progress__fill--warning {
+  background: var(--c-warning);
+}
+
+.check-progress__fill--neutral {
+  background: var(--c-primary);
+}
+
+.check-progress__mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--c-ink-3);
+}
+
+.check-progress__text {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-ink-3);
+}
+
+/* ── measurements ── */
+
+.check-measures {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.check-measure__line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.check-measure__name {
+  font-size: 13px;
+  color: var(--c-ink-2);
+}
+
+.check-measure__value {
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-ink);
+}
+
+.check-measure__hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--c-ink-3);
+}
+
+.check-gauge {
+  position: relative;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: var(--c-neutral-tint);
+  overflow: hidden;
+}
+
+.check-gauge__zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.check-gauge__zone--closed {
+  left: 0;
+  background: var(--c-warning-tint);
+  border-right: 2px solid var(--c-warning);
+}
+
+.check-gauge__zone--open {
+  right: 0;
+  background: var(--c-success-tint);
+  border-left: 2px solid var(--c-success);
+}
+
+.check-gauge__needle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: var(--c-primary-deep);
+}
+
+/* ── chart ── */
+
+.check-chart {
+  display: flex;
+  gap: 8px;
+}
+
+.check-chart__labels {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-around;
+  width: 64px;
+  font-size: 11px;
+  color: var(--c-ink-3);
+}
+
+.check-chart__canvas {
+  flex: 1;
+  min-width: 0;
+  height: 132px;
+  border: 1px solid var(--c-line);
+  border-radius: var(--radius-s);
+  background: var(--c-surface);
+}
+
+.check-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--c-ink-3);
+}
+
+.check-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.check-legend__swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+
+.check-legend__swatch--closed {
+  background: rgba(245, 158, 11, 0.45);
+}
+
+.check-legend__swatch--hold {
+  background: rgba(108, 93, 211, 0.28);
+}
+
+.check-legend__swatch--lost {
+  background: rgba(138, 141, 160, 0.4);
+}
+
+.check-legend__swatch--confirm {
+  width: 3px;
+  background: var(--c-error);
+}
+
+/* ── confirmation log ── */
+
+.check-log {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.check-log__item {
+  padding: 10px 12px;
+  border: 1px solid var(--c-line);
+  border-radius: var(--radius-s);
+  background: var(--c-surface);
+}
+
+.check-log__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  font-size: 14px;
+  color: var(--c-ink);
+}
+
+.check-log__line time {
+  font-variant-numeric: tabular-nums;
+  color: var(--c-ink-3);
+}
+
+.check-log__mode {
+  font-size: 12px;
+  color: var(--c-ink-3);
+}
+
+.check-log__values {
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-ink-2);
+}
+
+/* ── guide ── */
+
+.check-guide {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.check-guide th,
+.check-guide td {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--c-line);
+  text-align: left;
+  vertical-align: top;
+  color: var(--c-ink-2);
+}
+
+.check-guide th {
+  font-weight: 600;
+  color: var(--c-ink-3);
+}
+
+.check-guide td:last-child,
+.check-guide th:last-child {
+  padding-left: 12px;
+  width: 46%;
+  color: var(--c-ink);
+}
+
+.check-guide__note {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--c-ink-3);
+}

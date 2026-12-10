@@ -3,6 +3,7 @@ import type { AlertStage, OpenEventView, RecordingPermission, Snapshot } from '.
 import { ExternalSummaryDisclosure } from '../components/ConsentDisclosure';
 import { Icon } from '../components/Icons';
 import { Ring } from '../components/Ring';
+import { OpenCheckCard } from '../check/OpenCheckCard';
 import { Button, Card, Chip, ConfirmDialog, InlineAlert, PageHeader, RouteLink, Row, Segmented, StatusPill, Toggle } from '../components/ui';
 import { newCommandId } from '../lib/bridge';
 import {
@@ -202,6 +203,7 @@ function StartView({ snapshot }: { snapshot: Snapshot }) {
               )}
             </ul>
           </Card>
+          <OpenCheckCard sessionRunning={false} />
           <Card title="시작하면" icon="info">
             <ul className="facts">
               <li>
@@ -454,6 +456,7 @@ function SessionView({ snapshot, backendAlive, receivedAt }: { snapshot: Snapsho
             )}
           </Card>
 
+          <OpenCheckCard sessionRunning />
           <Card title="이번 세션" icon="clock">
             <Row label="개입 횟수" hint="집중도나 성취도를 뜻하지 않습니다">
               {session.event_count}회

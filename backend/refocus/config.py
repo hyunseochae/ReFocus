@@ -50,6 +50,10 @@ NOD_CLOSURES = 3
 UNRECOGNIZED_MS = 2000
 AWAY_MS = 15_000
 
+# Detection check window (DECISION DEC-043): a dry run outside a session closes the camera
+# by itself after this long, so a forgotten window does not keep it on.
+CHECK_MAX_MS = 10 * 60_000
+
 # --- Calibration (FR-10) -----------------------------------------------------------------
 CALIB_OPEN_MS = 15_000
 CALIB_BLINK_MS = 5_000

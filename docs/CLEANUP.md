@@ -42,7 +42,7 @@ Get-ChildItem $env:TEMP -Directory -Filter 'refocus-*'
 ## 다음 세션 재현 절차
 
 ```bash
-cd backend && .venv/Scripts/python -m pytest        # 168 통과가 기준선
+cd backend && .venv/Scripts/python -m pytest        # 182 통과가 기준선
 cd ../app && npm run typecheck && npm test && npm run e2e
 ```
 
@@ -67,3 +67,10 @@ cd ../app && npm run typecheck && npm test && npm run e2e
 
 - 문서만 바꿨다: `docs/DECISION.md` 형식 변경, `different.md`·`PROGRESS.md`에 그 사실 반영.
 - 세션 초반에 dev 빌드를 격리 프로필(`%TEMP%\refocus-paste-probe-*`, 가상 입력·메모리 키 저장소)로 네 번 띄웠다가 닫았다. 임시 프로필과 남은 프로세스가 없음을 확인함. 실제 카메라·마이크·외부 API는 쓰지 않았다.
+
+## 2026-12-10 세션 정리 기록 (감지 확인 창)
+
+- E2E를 네 번 돌렸다(감지 확인 2회, 전체 1회, 기준 시나리오 1회). 모두 격리 프로필·가상 입력이다. `%TEMP%\refocus-e2e-*` 4개와 `app/e2e-results/`를 삭제함.
+- 사용자가 직접 띄운 배포 빌드(`%APPDATA%\ReFocus`, 10:15 시작)가 실행 중이었다. 건드리지 않았다. 그 인스턴스는 빌드 전의 코드로 돌고 있으므로 새 창을 쓰려면 앱을 완전히 종료한 뒤 다시 시작해야 한다.
+- 사용자 앱 DB는 읽기 전용으로 집계만 조회했다(이벤트 사유·횟수, 키 유무). 값·원문은 읽지 않았다.
+- 실제 카메라·마이크·Pushover·OpenAI는 쓰지 않았다.

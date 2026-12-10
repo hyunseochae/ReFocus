@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import WebSocket from 'ws';
 import type { Settings, Snapshot } from '../src/shared/contract';
+import { createCheckWindow } from './check/window';
 import { BridgeFailure, isCommand, LOCAL_COMMANDS, toApiCall, trayModel, type TrayState } from './routes';
 
 const AUTH_HEADER = 'x-refocus-token';
@@ -191,7 +192,8 @@ async function api<T>(method: string, apiPath: string, body?: unknown): Promise<
 }
 
 function broadcast(channel: string, payload: unknown, onlyMain = false): void {
-  for (const win of onlyMain ? [mainWindow] : [mainWindow, overlayWindow]) {
+  // Landmark previews go to the windows that draw them (calibration, detection check), never to the overlay.
+  for (const win of onlyMain ? [mainWindow, checkWindow.get()] : [mainWindow, overlayWindow, checkWindow.get()]) {
     if (win && !win.isDestroyed()) win.webContents.send(`refocus:${channel}`, payload);
   }
 }
@@ -282,7 +284,7 @@ function startHeartbeatWatch(): void {
 }
 
 // ---------------------------------------------------------------------------- windows
-const webPreferences = (role: 'main' | 'overlay') => ({
+const webPreferences = (role: 'main' | 'overlay' | 'check') => ({
   preload: path.join(__dirname, 'preload.cjs'),
   contextIsolation: true,
   nodeIntegration: false,
@@ -345,6 +347,25 @@ function showMain(route?: string): void {
   mainWindow!.focus();
   if (route) mainWindow!.webContents.send('refocus:navigate', { route });
 }
+
+/** Detection check: a separate window. Its code lives in ./check (DEC-043). */
+const checkWindow = createCheckWindow({
+  webPreferences: () => webPreferences('check'),
+  harden,
+  indexFile,
+  icon: () => ringIcon(256, COLORS.monitoring),
+  onLoaded: (win) => {
+    if (snapshot) win.webContents.send('refocus:snapshot', snapshot);
+    win.webContents.send('refocus:backend', { alive: backendAlive });
+  },
+  onClosed: () => {
+    if (quitting) return;
+    // Ends a dry run and releases its camera; a running session is not touched.
+    void api<Snapshot>('POST', '/check/stop')
+      .then(onSnapshot)
+      .catch(() => undefined);
+  },
+});
 
 /** S09: a static, top-most alert on the monitor the user is working on (FR-19). */
 function syncOverlay(): void {
@@ -411,6 +432,7 @@ function refreshTray(): void {
     { label: model.mic, enabled: false },
     { type: 'separator' },
     { id: 'open', label: 'ReFocus 열기', click: () => showMain() },
+    { id: 'check', label: '감지 확인 창 열기', click: () => checkWindow.show() },
     ...(model.unseen ? [{ id: 'notes', label: `새 복구 노트 ${model.unseen}개 보기`, click: () => showMain('notes') }] : []),
     { type: 'separator' as const },
     { id: 'pause', label: '일시정지', enabled: model.canPause, click: () => void sessionAction('pause') },
@@ -462,13 +484,15 @@ function registerIpc(): void {
   ipcMain.handle('refocus:invoke', async (event, name: unknown, payload: unknown) => {
     try {
       const sender = BrowserWindow.fromWebContents(event.sender);
-      if (!sender || (sender !== mainWindow && sender !== overlayWindow) || !event.senderFrame?.url.startsWith('file://')) {
+      if (!sender || (sender !== mainWindow && sender !== overlayWindow && sender !== checkWindow.get()) || !event.senderFrame?.url.startsWith('file://')) {
         throw new BridgeFailure(401, 'unauthorized');
       }
       if (!isCommand(name)) throw new BridgeFailure(422, 'bad_request', 'unknown command');
       if (name.startsWith('dev.') && BUILD !== 'dev') throw new BridgeFailure(404, 'not_available');
       if (LOCAL_COMMANDS.has(name)) {
         if (name === 'app.quit') setTimeout(() => void quitApp(), 0);
+        else if (name === 'window.show_check') checkWindow.show();
+        else if (name === 'window.check_pin') checkWindow.pin((payload as { on?: unknown } | undefined)?.on === true);
         else showMain(typeof (payload as { route?: unknown } | undefined)?.route === 'string' ? (payload as { route: string }).route : undefined);
         return { ok: true, data: { ok: true } };
       }

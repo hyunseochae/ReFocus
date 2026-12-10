@@ -46,7 +46,7 @@ export function makeSnapshot(over: Partial<Snapshot> = {}): Snapshot {
   };
 }
 
-export function makeBridge(handlers: Partial<Record<CommandName, Handler>> = {}, role: 'main' | 'overlay' = 'main'): FakeBridge {
+export function makeBridge(handlers: Partial<Record<CommandName, Handler>> = {}, role: 'main' | 'overlay' | 'check' = 'main'): FakeBridge {
   const listeners = new Map<string, Set<(p: unknown) => void>>();
   const bridge: FakeBridge = {
     role,

@@ -92,7 +92,7 @@ export interface MockOptions {
   scene: string;
   /** Speeds up mock timers (calibration, escalation, jobs) for screenshots. */
   speed: number;
-  role: 'main' | 'overlay';
+  role: 'main' | 'overlay' | 'check';
 }
 
 const CAMERA_NAME = 'ASUS FHD webcam';
@@ -513,7 +513,7 @@ export function createMockBridge(opts: MockOptions): Bridge {
   let previewTimer = 0;
   let calTimer = 0;
 
-  function startPreview(): void {
+  function startPreview(checking = false): void {
     window.clearInterval(previewTimer);
     const t0 = perf();
     previewTimer = window.setInterval(() => {
@@ -530,6 +530,25 @@ export function createMockBridge(opts: MockOptions): Bridge {
         ear: blink === 1 ? 0.29 : 0.06,
         pitch_deg: Math.sin(t / 1500) * 1.5,
       };
+      if (checking) {
+        frame.yaw_deg = Math.sin(t / 2300) * 4;
+        frame.check = {
+          mode: 'dry_run',
+          level: 'normal',
+          face: 'ok',
+          hold: null,
+          closed_ms: blink === 1 ? 0 : Math.round(t % 3400),
+          head_down_ms: 0,
+          confirmations: 0,
+          last_reason: null,
+          pitch_down_deg: Math.sin(t / 1500) * 1.5,
+          input_idle_ms: null,
+          cooldown_ms: 0,
+          event_open: false,
+          sensitivity: state.settings.sensitivity,
+          limits: { close_r: 0.35, open_r: 0.55, suspect_ms: 800, confirm_ms: 2000, head_low_deg: 8, head_down_confirm_ms: 30_000, turned_yaw_deg: 40, input_active_ms: 3000 },
+        };
+      }
       emit('preview', frame);
     }, 110);
   }
@@ -713,6 +732,28 @@ export function createMockBridge(opts: MockOptions): Bridge {
       return commit();
     },
 
+    // Detection check: the preview shows a schematic face judged as "open". No scenario logic here —
+    // the real judgement is the backend's; this only keeps the window usable in the browser preview.
+    'check.start': () => {
+      if (state.session) return snapshot();
+      if (state.phase !== 'IDLE') reject(409, 'invalid_state');
+      if (!state.calibration.has_baseline) reject(409, 'calibration_required');
+      if (state.cameraGone) reject(409, 'camera_unavailable');
+      state.phase = 'CHECKING';
+      state.camera = { state: 'on', name: CAMERA_NAME, reason: null };
+      startPreview(true);
+      return commit();
+    },
+    'check.stop': () => {
+      if (state.phase === 'CHECKING') {
+        window.clearInterval(previewTimer);
+        state.phase = 'IDLE';
+        state.camera = { state: 'off', name: CAMERA_NAME, reason: null };
+        return commit();
+      }
+      return snapshot();
+    },
+
     'devices.list': () => ({
       cameras: [
         { id: 'cam-0', name: CAMERA_NAME, is_default: true },
@@ -860,6 +901,8 @@ export function createMockBridge(opts: MockOptions): Bridge {
       if (payload && payload.route) emit('navigate', { route: payload.route });
       return { ok: true };
     },
+    'window.show_check': () => ({ ok: true }),
+    'window.check_pin': () => ({ ok: true }),
     'app.quit': () => ({ ok: true }),
 
     'dev.status': () => devGuard(),

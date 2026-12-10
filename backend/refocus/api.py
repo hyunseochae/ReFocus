@@ -134,6 +134,14 @@ def create_app(orch: Orchestrator, token: str, on_shutdown: Callable[[], None] |
             return orch.calibration_cancel()
         raise ApiError(404, "not_found")
 
+    @app.post("/check/{action}")
+    def check(action: str) -> dict:
+        if action == "start":
+            return orch.check_start()
+        if action == "stop":
+            return orch.check_stop()
+        raise ApiError(404, "not_found")
+
     @app.get("/devices")
     def devices() -> dict:
         return orch.toolkit.list_devices()

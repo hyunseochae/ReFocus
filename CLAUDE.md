@@ -23,6 +23,11 @@ backend/tests/     Pytest (Unit · Integration) — 가짜 시계, 합성 특징
 app/electron/      Electron main(트레이·창·전원·IPC 경계) · preload
 app/src/           React UI (S01~S15) · shared/contract.ts = UI↔main↔backend 계약
 app/e2e/           Playwright Electron E2E (dev 빌드, 시뮬레이션 입력)
+
+감지 확인 창(DEC-043)은 디렉터리를 따로 둔다 — 이 창의 코드는 여기에만 넣는다:
+backend/refocus/check/   시험 모드 상태와 창에 보내는 판정 payload
+app/electron/check/      창 생성 (별도 BrowserWindow, 역할 'check')
+app/src/check/           창 화면 · 그래프 · 문구 · 스타일 · 단위 시험
 ```
 
 ## 명령

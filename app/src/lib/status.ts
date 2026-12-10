@@ -30,6 +30,9 @@ export function deriveStatus(snapshot: Snapshot | null, backendAlive: boolean): 
       return { tone: 'neutral', label: '일시정지', detail: '카메라와 마이크를 닫았습니다', collecting: false };
     case 'CALIBRATING':
       return { tone: 'primary', label: '보정 중', detail: '개인 기준을 측정하고 있습니다', collecting: false };
+    case 'CHECKING':
+      // A dry run for the check window: the camera is on but nothing is recorded or sent.
+      return { tone: 'primary', label: '감지 확인 중', detail: '알림과 기록 없이 판정만 표시합니다', collecting: false };
     case 'ALERTING':
       return { tone: 'warning', label: '졸음 징후 · 알림 진행', detail: '반응을 확인하면 알림을 멈춥니다', collecting: cameraOn };
     case 'MONITORING': {

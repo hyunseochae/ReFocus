@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { CheckApp } from './check/CheckApp';
 import { getBridge, hasBridge } from './lib/bridge';
 import { StoreProvider } from './lib/hooks';
 import { createSnapshotStore } from './lib/store';
@@ -34,7 +35,7 @@ async function boot(): Promise<void> {
   const store = createSnapshotStore(bridge);
   // StrictMode is intentionally not used: its double-invoked effects would open and close
   // the camera twice on the calibration screen.
-  root.render(<StoreProvider store={store}>{bridge.role === 'overlay' ? <OverlayApp /> : <App />}</StoreProvider>);
+  root.render(<StoreProvider store={store}>{bridge.role === 'overlay' ? <OverlayApp /> : bridge.role === 'check' ? <CheckApp /> : <App />}</StoreProvider>);
 }
 
 void boot();

@@ -55,6 +55,7 @@ SQLite(WAL) + clips/*.wav           Electron userData/data 아래
 
 ```
 앱:    IDLE → CALIBRATING → IDLE
+       IDLE → CHECKING → IDLE        (감지 확인 창의 시험 모드: 카메라만, 기록·알림 없음. 세션·보정을 시작하면 끝난다)
 세션:  MONITORING ⇄ ALERTING → MONITORING
        MONITORING/ALERTING → PAUSED | DEVICE_ERROR → (수동 재개) MONITORING → 종료 시 IDLE
 작업:  PENDING → TRANSCRIBING → SUMMARIZING → COMPLETED | FAILED(재개 단계 기록)

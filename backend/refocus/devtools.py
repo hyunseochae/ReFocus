@@ -41,7 +41,7 @@ def _ellipse(cx: float, cy: float, rx: float, ry: float, n: int) -> list[float]:
 def sim_preview(ear: float | None, pitch: float) -> dict:
     """A schematic face so S03 has something honest to draw: clearly synthetic."""
     if ear is None:
-        return {"valid": False, "reason": "no_face", "points": [], "eyes": [[0, 16], [16, 32]], "r": None, "ear": None, "pitch_deg": None}
+        return {"valid": False, "reason": "no_face", "points": [], "eyes": [[0, 16], [16, 32]], "r": None, "ear": None, "pitch_deg": None, "yaw_deg": None}
     dy = pitch / 300.0
     lid = 0.012 + 0.05 * max(0.0, ear)
     points = (
@@ -50,7 +50,7 @@ def sim_preview(ear: float | None, pitch: float) -> dict:
         + _ellipse(0.50, 0.50 + dy, 0.21, 0.29, 36)
         + _ellipse(0.50, 0.66 + dy, 0.07, 0.022, 20)
     )
-    return {"valid": True, "reason": None, "points": points, "eyes": [[0, 16], [16, 32]], "r": None, "ear": round(ear, 4), "pitch_deg": round(pitch, 1)}
+    return {"valid": True, "reason": None, "points": points, "eyes": [[0, 16], [16, 32]], "r": None, "ear": round(ear, 4), "pitch_deg": round(pitch, 1), "yaw_deg": 0.0}
 
 
 class SimCamera:

@@ -7,7 +7,11 @@ import { contextBridge, ipcRenderer } from 'electron';
 const EVENTS = ['snapshot', 'preview', 'backend', 'navigate'] as const;
 type EventName = (typeof EVENTS)[number];
 
-const role: 'main' | 'overlay' = process.argv.includes('--refocus-role=overlay') ? 'overlay' : 'main';
+const role: 'main' | 'overlay' | 'check' = process.argv.includes('--refocus-role=overlay')
+  ? 'overlay'
+  : process.argv.includes('--refocus-role=check')
+    ? 'check'
+    : 'main';
 
 contextBridge.exposeInMainWorld('refocus', {
   role,

@@ -251,6 +251,15 @@ class Detector:
     def hold(self) -> Hold | None:
         return self._hold
 
+    # Read-only views for the detection check window. They change nothing.
+    def counted_closure_ms(self, now_ms: int) -> int:
+        """How long the closure that is being counted has lasted (0 when none)."""
+        return max(0, now_ms - self._closed_since) if self._closed_since is not None else 0
+
+    def head_down_ms(self, now_ms: int) -> int:
+        """How long the head-down, eyes-hidden, hands-off stretch has lasted (0 when none)."""
+        return max(0, now_ms - self._low_since) if self._low_since is not None else 0
+
     # ------------------------------------------------------------------ internals
     def _finish(self, out: DetectorOutput, t: int) -> DetectorOutput:
         if self._invalid_since is not None:

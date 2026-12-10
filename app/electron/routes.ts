@@ -41,7 +41,7 @@ function pick(source: Record<string, unknown>, keys: string[]): Record<string, u
 }
 
 /** Commands answered by the main process itself, never forwarded. */
-export const LOCAL_COMMANDS = new Set<CommandName>(['window.show_main', 'app.quit']);
+export const LOCAL_COMMANDS = new Set<CommandName>(['window.show_main', 'window.show_check', 'window.check_pin', 'app.quit']);
 
 export function isCommand(name: unknown): name is CommandName {
   return typeof name === 'string' && (COMMAND_NAMES as readonly string[]).includes(name);
@@ -69,6 +69,10 @@ export function toApiCall(name: CommandName, payload: unknown): ApiCall {
       return { method: 'POST', path: '/calibration/start' };
     case 'calibration.cancel':
       return { method: 'POST', path: '/calibration/cancel' };
+    case 'check.start':
+      return { method: 'POST', path: '/check/start' };
+    case 'check.stop':
+      return { method: 'POST', path: '/check/stop' };
     case 'devices.list':
       return { method: 'GET', path: '/devices' };
     case 'devices.probe_camera':
@@ -208,6 +212,10 @@ export function trayModel(snapshot: SnapshotLike | null, backendAlive: boolean):
     case 'CALIBRATING':
       state = 'monitoring';
       status = '개인 기준 보정 중';
+      break;
+    case 'CHECKING':
+      state = 'monitoring';
+      status = '감지 확인 중 · 알림과 기록 없음';
       break;
   }
   return {
