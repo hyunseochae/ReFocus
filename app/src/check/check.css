@@ -48,8 +48,8 @@
 
 .check-preview__stage {
   position: relative;
+  /* Same shape as the camera frame, so the image is not stretched. */
   aspect-ratio: 4 / 3;
-  max-height: 300px;
   width: 100%;
   background: var(--c-primary-tint);
   border-radius: var(--radius-m) var(--radius-m) 0 0;
@@ -66,6 +66,7 @@
 .check-preview__placeholder {
   position: absolute;
   inset: 0;
+  z-index: 3;
   display: grid;
   place-items: center;
   margin: 0;

@@ -1,10 +1,13 @@
 """Real capture devices: webcam (OpenCV + MediaPipe Face Landmarker) and microphone
 (sounddevice). Frames are turned into features and discarded — no image is ever written
-to disk or sent anywhere. Audio goes to the RAM ring only.
+to disk, logged or sent off this PC. While the calibration screen or the detection check
+window is open, a small copy of the frame goes to that screen for display and nowhere else
+(DECISION DEC-008). Audio goes to the RAM ring only.
 """
 
 from __future__ import annotations
 
+import base64
 import logging
 import math
 import queue
@@ -64,6 +67,24 @@ def head_angles(matrix: np.ndarray) -> tuple[float, float]:
     return pitch_down, yaw
 
 
+def encode_preview_image(frame_bgr: np.ndarray) -> str:
+    """Camera frame -> small mirrored JPEG as a data URL, for on-screen display only.
+
+    Mirrored like the landmark points (selfie view), so the two line up. The result is
+    handed to the open calibration / check screen; it is never written to disk or logged.
+    """
+    import cv2
+
+    height, width = frame_bgr.shape[:2]
+    if width > config.PREVIEW_IMAGE_WIDTH:
+        scaled = (config.PREVIEW_IMAGE_WIDTH, max(1, round(height * config.PREVIEW_IMAGE_WIDTH / width)))
+        frame_bgr = cv2.resize(frame_bgr, scaled, interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", cv2.flip(frame_bgr, 1), [cv2.IMWRITE_JPEG_QUALITY, config.PREVIEW_JPEG_QUALITY])
+    if not ok:
+        raise ValueError("preview image could not be encoded")
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+
+
 def features_from_result(result: Any, t_ms: int, width: int, height: int) -> tuple[Frame, dict]:
     """Landmarker result -> (Frame, preview). The image itself is not used past this point."""
     faces = result.face_landmarks or []
@@ -106,6 +127,9 @@ class OpenCvCamera:
     thread extracts features from it and drops the pixels."""
 
     def __init__(self, model_path: Path, clock: Clock) -> None:
+        # Set by the orchestrator while a screen that shows the camera is open (calibration,
+        # detection check). Only then does a preview carry an image.
+        self.preview_image = False
         self._model_path = model_path
         self._clock = clock
         self.name: str | None = None
@@ -234,6 +258,8 @@ class OpenCvCamera:
                 last_ts = ts
                 result = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
                 features, preview = features_from_result(result, t_ms, width, height)
+                if self.preview_image:
+                    preview["image"] = encode_preview_image(frame)
             except Exception as exc:
                 log.warning("frame skipped: %s", type(exc).__name__)
                 features, preview = Frame.invalid(t_ms, "low_confidence"), None

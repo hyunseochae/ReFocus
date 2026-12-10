@@ -137,7 +137,7 @@ test('reference scenario: detect → alert → confirm → recover → evidence 
   await expect(begin).toBeEnabled();
   expect((await state(page)).devices.camera.state).toBe('on');
   await shot(page, '03-calibration-position');
-  // Landmark-only preview: points arrive from the backend, never an image.
+  // The calibration preview: landmark points arrive (with the camera image for display, DEC-008).
   const previews = await page.evaluate(
     () =>
       new Promise<number>((resolve) => {

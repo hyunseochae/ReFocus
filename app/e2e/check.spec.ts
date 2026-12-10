@@ -2,7 +2,7 @@
  * E2E — detection check window (DEC-043) on a dev build with a simulated camera.
  *
  * Covers the main-process wiring that unit tests cannot reach: a second, separate window
- * with the restricted bridge (role 'check'), the landmark stream arriving in it, a dry run
+ * with the restricted bridge (role 'check'), the camera image and landmark stream arriving in it, a dry run
  * that records and sends nothing, a session taking the camera over, and the camera being
  * released when the window is closed.
  *
@@ -113,21 +113,30 @@ test('detection check: separate window, dry run records nothing, a session takes
   const tray = await app.evaluate(() => (globalThis as unknown as { __refocusTray: { model: { status: string; camera: string } } }).__refocusTray.model);
   expect(tray.status).toContain('감지 확인 중');
   expect(tray.camera).toBe('카메라: 사용 중');
-  // Landmark points arrive in this window; an image never does.
-  const points = await check.evaluate(
-    () =>
-      new Promise<number>((resolve) => {
-        let n = 0;
-        const off = window.refocus.on('preview', (f) => {
-          if (f.check && f.points.length > 0) n += 1;
-        });
-        setTimeout(() => {
-          off();
-          resolve(n);
-        }, 1500);
-      }),
-  );
-  expect(points).toBeGreaterThan(5);
+  // The camera image (here the simulated camera's drawing) and the landmark points arrive in this window…
+  const countPreviews = (p: Page) =>
+    p.evaluate(
+      () =>
+        new Promise<{ frames: number; withImage: number }>((resolve) => {
+          const seen = { frames: 0, withImage: 0 };
+          const off = window.refocus.on('preview', (f) => {
+            if (f.points.length > 0) seen.frames += 1;
+            if (typeof f.image === 'string' && f.image.startsWith('data:image/jpeg;base64,')) seen.withImage += 1;
+          });
+          setTimeout(() => {
+            off();
+            resolve(seen);
+          }, 1500);
+        }),
+    );
+  const [inCheck, inMain] = await Promise.all([countPreviews(check), countPreviews(page)]);
+  expect(inCheck.frames).toBeGreaterThan(5);
+  expect(inCheck.withImage).toBe(inCheck.frames);
+  // …and only there: the main window is not showing a preview, so it gets none.
+  expect(inMain).toEqual({ frames: 0, withImage: 0 });
+  const image = check.locator('.landmark-image');
+  await expect(image).toBeVisible();
+  expect((await image.getAttribute('src'))?.startsWith('data:image/jpeg;base64,')).toBe(true);
   await shot(check, 'check-01-normal');
 
   // Head down with hidden eyes: judgement is held, not counted.

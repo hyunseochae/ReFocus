@@ -191,9 +191,13 @@ async function api<T>(method: string, apiPath: string, body?: unknown): Promise<
   return data as T;
 }
 
-function broadcast(channel: string, payload: unknown, onlyMain = false): void {
-  // Landmark previews go to the windows that draw them (calibration, detection check), never to the overlay.
-  for (const win of onlyMain ? [mainWindow, checkWindow.get()] : [mainWindow, overlayWindow, checkWindow.get()]) {
+function broadcast(channel: string, payload: unknown, preview = false): void {
+  // Previews carry the camera image (DEC-008). They go only to a window that is showing one:
+  // the main window while it calibrates, and the detection check window. Never to the overlay.
+  const targets = preview
+    ? [snapshot?.phase === 'CALIBRATING' ? mainWindow : null, checkWindow.get()]
+    : [mainWindow, overlayWindow, checkWindow.get()];
+  for (const win of targets) {
     if (win && !win.isDestroyed()) win.webContents.send(`refocus:${channel}`, payload);
   }
 }

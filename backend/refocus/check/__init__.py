@@ -8,8 +8,9 @@ personal baseline, so they can tell whether it reads their face correctly. Two m
   no microphone, no audio.
 - session: while a real session runs, the window watches the session's own detector.
 
-Only landmark coordinates and numbers leave the backend — never an image (same rule as the
-calibration preview).
+Besides landmark coordinates and numbers, a small copy of the camera frame goes to the window
+for display while it is open (same as the calibration screen, DECISION DEC-008). It is never
+written to disk, logged or sent off the PC.
 """
 
 from .probe import CheckProbe

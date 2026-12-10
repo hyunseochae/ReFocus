@@ -172,6 +172,21 @@ describe('detection check window', () => {
     expect(screen.getByText(/그 순간: 눈 뜸 비율 0\.06 · 고개 숙임 \+6\.0° · 좌우 -3\.0°/)).toBeTruthy();
   });
 
+  it('shows the camera image under the points while frames carry one, and takes it away otherwise', async () => {
+    const bridge = open(makeSnapshot(), { 'check.start': () => checking() });
+    await flush();
+    const image = () => document.querySelector<HTMLImageElement>('.landmark-image')!;
+    expect(image().hidden).toBe(true);
+    await act(async () => bridge.emit('preview', frame({}, { image: 'data:image/jpeg;base64,AAAA' })));
+    expect(image().hidden).toBe(false);
+    expect(image().getAttribute('src')).toBe('data:image/jpeg;base64,AAAA');
+    // A frame without an image (camera told to stop sending, or none available): no old face stays up.
+    await act(async () => bridge.emit('preview', frame()));
+    expect(image().hidden).toBe(true);
+    expect(image().hasAttribute('src')).toBe(false);
+    expect(screen.getByText(/저장하거나 PC 밖으로 보내지 않습니다/)).toBeTruthy();
+  });
+
   it('ignores preview frames that carry no judgement (e.g. a calibration running elsewhere)', async () => {
     const bridge = open(makeSnapshot(), { 'check.start': () => checking() });
     await flush();

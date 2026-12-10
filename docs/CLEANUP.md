@@ -42,7 +42,7 @@ Get-ChildItem $env:TEMP -Directory -Filter 'refocus-*'
 ## 다음 세션 재현 절차
 
 ```bash
-cd backend && .venv/Scripts/python -m pytest        # 182 통과가 기준선
+cd backend && .venv/Scripts/python -m pytest        # 189 통과가 기준선
 cd ../app && npm run typecheck && npm test && npm run e2e
 ```
 
@@ -74,3 +74,9 @@ cd ../app && npm run typecheck && npm test && npm run e2e
 - 사용자가 직접 띄운 배포 빌드(`%APPDATA%\ReFocus`, 10:15 시작)가 실행 중이었다. 건드리지 않았다. 그 인스턴스는 빌드 전의 코드로 돌고 있으므로 새 창을 쓰려면 앱을 완전히 종료한 뒤 다시 시작해야 한다.
 - 사용자 앱 DB는 읽기 전용으로 집계만 조회했다(이벤트 사유·횟수, 키 유무). 값·원문은 읽지 않았다.
 - 실제 카메라·마이크·Pushover·OpenAI는 쓰지 않았다.
+
+## 2026-12-10 세션 정리 기록 (미리보기 영상)
+
+- E2E를 두 번 더 돌렸다(감지 확인 1회, 기준 시나리오+복원력 1회). 격리 프로필·가상 카메라다. 임시 프로필과 `app/e2e-results/`를 삭제함.
+- 영상 경로는 가상 카메라가 그린 그림과 합성 프레임으로만 확인했다. **실제 카메라의 영상은 한 번도 켜 보지 않았다.**
+- 사용자가 실행 중인 앱(11:24 시작)은 건드리지 않았다. 영상 표시는 앱을 다시 시작해야 적용된다.

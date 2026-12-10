@@ -1,11 +1,13 @@
 /**
  * Detection check window (감지 확인 창) — a separate, ordinary window next to the main one.
  *
- * It shows what the detector sees (landmark points and numbers, never an image) so the user
- * can tell whether their face is read correctly. It gets the same restricted bridge as every
- * other window, with role 'check'. Closing it really closes it — unlike the main window it
- * does not hide to the tray — and the main process then stops the stream, which also
- * releases the camera of a dry run.
+ * It shows what the detector sees — the camera image with the landmark points over it, and
+ * the numbers — so the user can tell whether their face is read correctly. The image reaches
+ * this window only while it is open and is never stored (DEC-008).
+ *
+ * It gets the same restricted bridge as every other window, with role 'check'. Closing it
+ * really closes it — unlike the main window it does not hide to the tray — and the main
+ * process then stops the stream, which also releases the camera of a dry run.
  */
 import { BrowserWindow, type NativeImage, type WebPreferences } from 'electron';
 

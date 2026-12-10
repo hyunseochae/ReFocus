@@ -101,6 +101,10 @@ DEFAULT_RETENTION_DAYS = 7
 HEARTBEAT_S = 2.0
 TICK_S = 0.05
 PREVIEW_FPS = 10
+# On-screen camera image for the calibration screen and the detection check window
+# (DECISION DEC-008, changed 2026-12-10). Display only: never written, logged or sent out.
+PREVIEW_IMAGE_WIDTH = 480
+PREVIEW_JPEG_QUALITY = 70
 AUTH_HEADER = "x-refocus-token"
 
 

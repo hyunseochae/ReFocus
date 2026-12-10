@@ -477,7 +477,13 @@ class Orchestrator:
         return self._publish()
 
     # ================================================================== devices
+    def _sync_preview_image(self) -> None:
+        """The camera adds an on-screen image to its previews only while a screen that shows
+        it is open: the calibration screen, or the detection check window (DEC-008)."""
+        self.camera.preview_image = self.phase == "CALIBRATING" or self.check.watching
+
     def _open_camera(self) -> None:
+        self._sync_preview_image()
         self._cam_gen += 1
         self._cam_error = None
         self._last_frame_ms = None
@@ -585,6 +591,7 @@ class Orchestrator:
             self.phase = "CALIBRATING"
             self._calib = None
             self._calib_last = None
+            self._sync_preview_image()
             return self._command_result()
 
     def calibration_start(self) -> dict:
@@ -612,6 +619,7 @@ class Orchestrator:
         if last is not None:
             self._calib_last = last
         self.phase = "IDLE"
+        self._sync_preview_image()
         self._mark_dirty()
 
     def _finish_calibration(self) -> None:
@@ -921,18 +929,22 @@ class Orchestrator:
         with self.lock:
             if self.phase in ACTIVE_PHASES or self.phase == "CHECKING":
                 self.check.watch()
+                self._sync_preview_image()
                 return self._command_result()
             if self.phase != "IDLE" or self.session is not None:
                 raise ApiError(409, "invalid_state")
             baseline = self._load_baseline()
             if baseline is None:
                 raise ApiError(409, "calibration_required")
+            # Watching first: the camera reads this when it opens, to know an image is wanted.
+            self.check.watch()
             try:
                 self._open_camera()
             except DeviceError:
+                self.check.unwatch()
+                self._sync_preview_image()
                 raise ApiError(409, "camera_unavailable")
             self.check.begin(baseline, self._setting("sensitivity"), self.clock.now_ms())
-            self.check.watch()
             self.phase = "CHECKING"
             return self._command_result()
 
@@ -941,6 +953,7 @@ class Orchestrator:
             self.check.unwatch()
             if self.phase == "CHECKING":
                 self._end_check()
+            self._sync_preview_image()
             return self._command_result()
 
     def _end_check(self) -> None:

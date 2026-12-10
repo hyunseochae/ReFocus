@@ -361,7 +361,11 @@ export interface SessionDetail extends SessionListItem {
   events: EventRecord[];
 }
 
-/** Low-rate feature preview for S02/S03. Landmarks only — no image ever leaves the backend. */
+/**
+ * Low-rate preview for the calibration screen (S03) and the detection check window.
+ * Landmark points, plus a small copy of the camera frame for display (DEC-008). The image is
+ * sent only while one of those screens is open; it is never stored, logged or sent off the PC.
+ */
 export interface PreviewFrame {
   valid: boolean;
   reason: null | 'no_face' | 'multi_face' | 'low_confidence' | 'occluded' | 'frame_gap';
@@ -375,6 +379,8 @@ export interface PreviewFrame {
   pitch_deg: number | null;
   /** Raw head yaw (left / right). Absent in older payloads. */
   yaw_deg?: number | null;
+  /** Mirrored JPEG data URL of the frame the points belong to. Display only — do not keep it. */
+  image?: string | null;
   /** Present only on frames sent for the detection check window. */
   check?: CheckFrame | null;
 }

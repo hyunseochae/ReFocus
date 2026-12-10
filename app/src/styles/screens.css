@@ -348,10 +348,32 @@
   transform: translate(-50%, -50%);
   border: 1.5px dashed rgba(108, 93, 211, 0.45);
   border-radius: 50%;
+  z-index: 1;
+}
+
+/* Over the camera image the guide needs more contrast. */
+.preview:has(.landmark-image:not([hidden])) .preview__guide {
+  border-color: rgba(255, 255, 255, 0.8);
 }
 
 .preview--idle .preview__guide {
   border-color: var(--c-line-strong);
+}
+
+/* The camera image fills the same box as the canvas, so the points drawn over it line up. */
+.landmark-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  z-index: 0;
+  user-select: none;
+  pointer-events: none;
+}
+
+.landmark-image[hidden] {
+  display: none;
 }
 
 .landmark-canvas {
@@ -359,11 +381,12 @@
   inset: 0;
   width: 100%;
   height: 100%;
+  z-index: 2;
 }
 
 .preview__placeholder {
   position: relative;
-  z-index: 1;
+  z-index: 3;
   color: var(--c-ink-3);
   font-weight: 600;
   background: rgba(255, 255, 255, 0.86);

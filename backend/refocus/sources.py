@@ -55,6 +55,7 @@ class NullCamera:
     name: str | None = "test-camera"
 
     def __init__(self) -> None:
+        self.preview_image = False  # what the orchestrator asked for; this camera has no pixels
         self._open = False
         self.fail_with: str | None = None
         self.opens = 0

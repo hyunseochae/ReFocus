@@ -77,7 +77,8 @@ function Measure({ name, value, hint, children }: { name: string; value: string;
 
 /**
  * Detection check window (DEC-043). A separate window that shows what the detector sees and
- * how it judges it — landmark points and numbers only, never an image.
+ * how it judges it: the camera image with the landmark points over it, and the numbers.
+ * The image is shown only while this window is open and is never stored (DEC-008).
  *
  * - No session: a dry run. The camera is on for this window only; nothing is recorded and no
  *   alert is sent, so closing the eyes on purpose is safe.
@@ -267,9 +268,9 @@ export function CheckApp() {
           <Card className="check-preview" flush>
             <div className="check-preview__stage">
               <LandmarkCanvas />
-              {!current && <p className="check-preview__placeholder">프레임을 기다리는 중…</p>}
+              {!current && <p className="check-preview__placeholder">카메라 영상을 기다리는 중…</p>}
             </div>
-            <p className="check-preview__privacy">점은 얼굴 특징점입니다. 영상은 이 창으로 오지 않고 저장되지도 않습니다.</p>
+            <p className="check-preview__privacy">영상은 이 창에 보여 주기만 합니다. 저장하거나 PC 밖으로 보내지 않습니다. 점은 감지기가 찾은 얼굴 특징점입니다.</p>
           </Card>
 
           <Card title="지금 판정" icon="eye">

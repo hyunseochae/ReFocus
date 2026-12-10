@@ -6,10 +6,10 @@ fixture·측정 절차·실물 증거. 자동 시험과 실물 시험의 증거�
 
 | 층 | 명령 | 위치 | 현재 결과 (2026-12-10) |
 | --- | --- | --- | --- |
-| Unit · Integration | `.venv/Scripts/python -m pytest` (`backend/`) | `backend/tests` | 182 통과 |
-| UI Unit | `npm test` (`app/`) | `app/src/**/*.test.ts(x)` | 113 통과 |
+| Unit · Integration | `.venv/Scripts/python -m pytest` (`backend/`) | `backend/tests` | 189 통과 |
+| UI Unit | `npm test` (`app/`) | `app/src/**/*.test.ts(x)` | 114 통과 |
 | 타입 | `npm run typecheck` (`app/`) | renderer + electron/e2e | 오류 0 |
-| E2E / Windows | `npm run e2e` (`app/`) | `app/e2e` | 4건. 전체 실행에서 3 통과 / 1 실패(기준 시나리오의 파일 삭제 대기 15초 초과), 그 1건은 단독 재실행에서 통과 (약 2분 40초) |
+| E2E / Windows | `npm run e2e` (`app/`) | `app/e2e` | 4건. 마지막 실행(영상 표시 반영 뒤, 두 번에 나눠 실행)에서 4건 모두 통과. 그 전의 전체 실행에서는 기준 시나리오가 파일 삭제 대기 15초 초과로 1회 실패했고 단독 재실행에서 통과했다 |
 | Hardware | 사람이 실물로 수행 | 아래 "실물 시험" | 미수행 — BLOCKED |
 
 ## fixture와 대역
@@ -42,6 +42,7 @@ fixture·측정 절차·실물 증거. 자동 시험과 실물 시험의 증거�
 | T-36, API 계약·인증 | `backend/tests/test_api.py` |
 | T-04, T-06, T-28~T-30, T-36, 기준 시나리오 | `app/e2e/reference.spec.ts`, `resilience.spec.ts` |
 | 감지 확인 창 (DEC-043, T 번호 없음) | `backend/tests/test_check.py`, `app/src/check/check.test.tsx`, `app/e2e/check.spec.ts` |
+| 미리보기 영상 (DEC-008, T 번호 없음) | `backend/tests/test_preview_image.py` — 축소·좌우 반전, 두 화면이 열려 있을 때만 요청, 데이터 폴더에 흔적 없음 |
 | 화면 규칙(오버레이 키, NULL 각성 시간, 단계 표시 등) | `app/src/screens/screens.test.tsx`, `app/src/lib/*.test.ts` |
 
 ## E2E가 실제로 확인하는 것
@@ -56,7 +57,7 @@ fixture·측정 절차·실물 증거. 자동 시험과 실물 시험의 증거�
 트레이 오류 → 자동 재기동 → 세션 `interrupted`, 장치 꺼짐, 자동 재개 없음.
 
 `check.spec.ts` — dev 빌드, 가상 카메라: 대시보드 버튼으로 별도 창이 열림(역할 `check`, Node·경로 없음) →
-시험 모드에서 카메라만 켜짐·특징점 도착 → 아래 보기는 보류 → 눈 감김 2초는 창에만 확정(세션·이벤트·경고 창 0) →
+시험 모드에서 카메라만 켜짐·영상과 특징점이 이 창에만 도착(메인 창에는 0) → 아래 보기는 보류 → 눈 감김 2초는 창에만 확정(세션·이벤트·경고 창 0) →
 세션 시작 시 카메라를 넘기고 실제 판정 표시 → 세션 종료 뒤 카메라를 스스로 다시 켜지 않음 → 창을 닫으면 카메라 해제 → 트레이 메뉴로도 열림.
 
 E2E가 확인하지 **못하는** 것: 네이티브 트레이 클릭, 실제 다른 앱 위에 뜨는지, 실제 카메라·마이크, 실제 푸시.

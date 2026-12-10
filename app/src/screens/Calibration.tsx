@@ -112,9 +112,9 @@ export function Calibration({ snapshot, wizard }: { snapshot: Snapshot; wizard: 
             ) : (
               <StatusPill tone="neutral">미리보기 없음</StatusPill>
             )}
-            <span className="preview__hint">{showPreview && frame ? previewReasonCopy(frame.valid ? null : frame.reason) : '점은 얼굴 특징점이며 이미지가 아닙니다.'}</span>
+            <span className="preview__hint">{showPreview && frame ? previewReasonCopy(frame.valid ? null : frame.reason) : '점은 감지기가 찾은 얼굴 특징점입니다.'}</span>
           </div>
-          <p className="preview__privacy">영상은 저장하지 않습니다. 프레임에서 특징점만 추출한 뒤 바로 폐기합니다.</p>
+          <p className="preview__privacy">영상은 이 화면에 보여 주기만 합니다. 저장하거나 PC 밖으로 보내지 않습니다.</p>
         </Card>
 
         <div className="stack">

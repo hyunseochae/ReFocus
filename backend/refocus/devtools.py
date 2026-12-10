@@ -53,12 +53,40 @@ def sim_preview(ear: float | None, pitch: float) -> dict:
     return {"valid": True, "reason": None, "points": points, "eyes": [[0, 16], [16, 32]], "r": None, "ear": round(ear, 4), "pitch_deg": round(pitch, 1), "yaw_deg": 0.0}
 
 
+def sim_image(ear: float | None, pitch: float) -> str:
+    """A flat drawing of the same schematic face, so the on-screen image path (encode ->
+    stream -> window) can be exercised without a real camera. Clearly synthetic."""
+    import cv2
+    import numpy as np
+
+    from .devices import encode_preview_image
+
+    w, h = config.CAMERA_WIDTH, config.CAMERA_HEIGHT
+    img = np.full((h, w, 3), (72, 58, 52), dtype=np.uint8)
+    if ear is not None:
+        dy = pitch / 300.0
+        lid = 0.012 + 0.05 * max(0.0, ear)
+
+        def at(x: float, y: float) -> tuple[int, int]:
+            return int(round(x * w)), int(round(y * h))
+
+        def axes(rx: float, ry: float) -> tuple[int, int]:
+            return max(1, int(round(rx * w))), max(1, int(round(ry * h)))
+
+        cv2.ellipse(img, at(0.50, 0.50 + dy), axes(0.21, 0.29), 0, 0, 360, (150, 170, 200), -1)
+        for cx in (0.40, 0.60):
+            cv2.ellipse(img, at(cx, 0.44 + dy), axes(0.055, lid), 0, 0, 360, (245, 245, 245), -1)
+        cv2.ellipse(img, at(0.50, 0.66 + dy), axes(0.07, 0.022), 0, 0, 360, (110, 110, 170), -1)
+    return encode_preview_image(img)
+
+
 class SimCamera:
     """Feeds synthetic features at 15 fps according to the selected scenario."""
 
     name: str | None = "시뮬레이션 카메라"
 
     def __init__(self, clock: Clock) -> None:
+        self.preview_image = False
         self._clock = clock
         self.scenario = "awake"
         self._scenario_since = 0.0
@@ -113,7 +141,10 @@ class SimCamera:
                     frame = Frame.invalid(t_ms, "no_face")
                 else:
                     frame = Frame(t_ms=t_ms, valid=True, ear=ear, pitch_deg=pitch, yaw_deg=0.0)
-                post(("frame", gen, frame, sim_preview(ear, pitch)))
+                preview = sim_preview(ear, pitch)
+                if self.preview_image:
+                    preview["image"] = sim_image(ear, pitch)
+                post(("frame", gen, frame, preview))
                 stop.wait(period)
 
         self._thread = threading.Thread(target=run, name="refocus-sim-cam", daemon=True)
