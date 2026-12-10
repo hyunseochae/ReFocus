@@ -15,6 +15,9 @@ Rules (SPEC 9.2 감지 상태 전이 및 신호 정의, re-tuned on a real face 
     * not while the head is >= 8 deg below the recent open-eye pose (looking at the desk or
       keyboard hides the eye from a camera above the screen) — unless the closure had
       already lasted 0.8 s before the head went down (eyes closed first, then the head sank).
+  That pose is taken from what this session observes, not from the stored calibration:
+  where the camera sits (laptop on a stand, on the desk, a camera mounted higher) changes
+  every absolute angle, so only differences inside the current session are used (DEC-044).
 - head down with closed-looking lids and no input for 30 s (15 / 60 s by sensitivity) ->
   confirm as "head_down". Looking up once, or touching the keyboard, restarts it.
 - invalid frames (no face, several faces, one eye hidden, eye width 0, low confidence,
@@ -40,7 +43,9 @@ FaceState = Literal["ok", "unrecognized", "away"]
 ConfirmReason = Literal["eye_closure", "nod_pattern", "head_down"]
 Hold = Literal["typing", "looking_down", "turned"]
 
-POSE_SLACK_DEG = 6.0  # the open-eye pose never drifts further above the calibrated one
+# The open-eye pose never drifts further above (more raised than) the most lowered open-eye
+# pose this session has seen in the last few minutes.
+POSE_SLACK_DEG = 6.0
 POSE_MIN_SAMPLES = 10
 
 
@@ -120,6 +125,9 @@ class Detector:
     _pose: deque = field(default_factory=deque)  # (t, pitch) of clearly-open frames
     _pose_last_ms: int | None = None
     _pose_ref: float | None = None
+    # (t, pose) candidates for the most lowered open-eye pose of the last few minutes,
+    # kept in decreasing order so the first one is that maximum.
+    _pose_peaks: deque = field(default_factory=deque)
     _dropped: bool = False
     _nod_marks: deque = field(default_factory=deque)  # times the head came back up
     # --- validity state ---
@@ -144,7 +152,11 @@ class Detector:
 
     @property
     def pose_ref(self) -> float:
-        """Head pitch at which the eyes have recently been seen open (the working pose)."""
+        """Head pitch at which the eyes have recently been seen open (the working pose).
+
+        Until this session has seen enough open-eye frames, the calibrated pitch stands in.
+        After that the calibration is not consulted: it may have been taken with the camera
+        somewhere else."""
         return self._pose_ref if self._pose_ref is not None else self.baseline.pitch_deg
 
     # ------------------------------------------------------------------ public API
@@ -376,8 +388,19 @@ class Detector:
         if len(self._pose) >= POSE_MIN_SAMPLES:
             ordered = sorted(p for _, p in self._pose)
             recent = ordered[min(len(ordered) - 1, int(config.OPEN_POSE_PERCENTILE * len(ordered)))]
-            # Watching the teacher (head raised) must not make the screen pose look "lowered".
-            self._pose_ref = max(recent, self.baseline.pitch_deg - POSE_SLACK_DEG)
+            # Remember the most lowered open-eye pose of the last few minutes (the screen pose).
+            peaks = self._pose_peaks
+            while peaks and peaks[-1][1] <= recent:
+                peaks.pop()
+            peaks.append((t, recent))
+            oldest = t - config.OPEN_POSE_MEMORY_MS
+            while peaks[0][0] < oldest:
+                peaks.popleft()
+            # Watching the teacher (head raised) must not make the screen pose look "lowered":
+            # the reference stays within the slack of that remembered pose. The anchor is what
+            # this session saw, never the stored calibration, which goes stale as soon as the
+            # laptop or the camera is moved.
+            self._pose_ref = max(recent, peaks[0][1] - POSE_SLACK_DEG)
 
     def _update_nod(self, t: int, head_low: float) -> None:
         if not self._dropped:

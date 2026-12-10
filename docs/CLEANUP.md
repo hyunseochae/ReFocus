@@ -42,7 +42,7 @@ Get-ChildItem $env:TEMP -Directory -Filter 'refocus-*'
 ## 다음 세션 재현 절차
 
 ```bash
-cd backend && .venv/Scripts/python -m pytest        # 189 통과가 기준선
+cd backend && .venv/Scripts/python -m pytest        # 194 통과가 기준선
 cd ../app && npm run typecheck && npm test && npm run e2e
 ```
 

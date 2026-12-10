@@ -30,6 +30,10 @@ CONFIRM_MS = 2000
 HEAD_LOW_DEG = 8.0  # head this far below the recent open-eye pose -> lids not observable
 OPEN_POSE_WINDOW_MS = 60_000  # the open-eye pose follows posture over this window
 OPEN_POSE_PERCENTILE = 0.90
+# How long the most lowered open-eye pose is remembered as "the screen pose" while the head
+# is raised (watching the teacher). It comes from the session itself, not from the stored
+# calibration, so a moved laptop or camera cannot pin it (DECISION DEC-044).
+OPEN_POSE_MEMORY_MS = 10 * 60_000
 OPEN_POSE_SAMPLE_MS = 200
 INPUT_ACTIVE_MS = 3000  # keyboard / mouse used this recently -> the user is working, not dozing
 INPUT_AWAKE_MS = 3000  # continuous input for this long during an alert counts as awake

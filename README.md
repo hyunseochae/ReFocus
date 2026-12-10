@@ -116,7 +116,7 @@ npm run start:dev    # dev 빌드: 기기 연결 화면에 시뮬레이션 패�
 ## 시험
 
 ```powershell
-cd backend; .venv\Scripts\python -m pytest     # 단위·통합 189개
+cd backend; .venv\Scripts\python -m pytest     # 단위·통합 194개
 cd ..\app;  npm run typecheck; npm test         # 타입 검사, 화면 단위 114개
 npm run e2e                                     # 실제 Electron을 띄우는 E2E 4개
 ```

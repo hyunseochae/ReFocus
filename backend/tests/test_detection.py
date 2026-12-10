@@ -468,6 +468,46 @@ def test_the_open_eye_pose_follows_a_change_of_posture():
     assert out.hold is None and [(t - start, r) for t, r in tl.confirmed] == [(2000, "eye_closure")]
 
 
+# ----------------------------------------------------------------------------- where the camera sits (DEC-044)
+def test_a_stale_calibration_pose_does_not_pin_the_reference():
+    """Recorded on a real face (PROGRESS, 2026-12-09): the stored calibration had pitch +4.9
+    while the same user looked at the screen at -6.5. With the reference floored at
+    calibration - 6 = -1.1, it sat 5.4 deg below the real screen pose, so a look at the desk
+    that lowered the head by 8 .. 13 deg was counted as closed eyes and confirmed after 2 s.
+    The desk pitch used here (+4.0) is illustrative, not a measurement."""
+    tl = Timeline()
+    tl.d = Detector(Baseline(ear_open=0.303, pitch_deg=4.9, yaw_deg=0.0))
+    tl.run(30_000, 0.229, pitch=-6.5)  # measured: looking at the screen, r = 0.76
+    assert tl.d.pose_ref == pytest.approx(-6.5)
+    out = tl.run(10_000, 0.018, pitch=4.0)  # looking at the desk: 10.5 deg below the screen pose
+    assert out.hold == "looking_down" and tl.confirmed == []
+
+
+@pytest.mark.parametrize("camera_offset", [-20.0, 0.0, 15.0])
+def test_judgement_does_not_depend_on_where_the_camera_sits(camera_offset):
+    """A laptop on a stand, on the desk, or a camera mounted higher shifts every absolute
+    angle. Only differences inside the session count — whatever the stored calibration says."""
+    tl = Timeline()  # BASE was calibrated at pitch 0: wrong for every offset but 0
+    tl.run(10_000, OPEN, pitch=camera_offset)
+    out = tl.run(5_000, 0.018, pitch=camera_offset + 10.0)  # 10 deg down: the desk
+    assert out.hold == "looking_down" and tl.confirmed == []
+    tl.run(3_000, OPEN, pitch=camera_offset)
+    start = tl.t + 50
+    tl.run(2_100, CLOSED, pitch=camera_offset)  # eyes closed at the screen pose
+    assert [(t - start, reason) for t, reason in tl.confirmed] == [(2000, "eye_closure")]
+
+
+def test_the_remembered_screen_pose_expires_after_ten_minutes():
+    tl = Timeline()
+    tl.run(10_000)  # the screen pose
+    tl.run(2 * 60_000, OPEN, pitch=-9.0)  # sitting up straighter: 9 deg more raised
+    out = tl.run(300, 0.018, pitch=0.0)
+    assert out.hold is None  # 2 min on, the old screen pose is still remembered: counted
+    tl.run(11 * 60_000, OPEN, pitch=-9.0)
+    out = tl.run(300, 0.018, pitch=0.0)
+    assert out.hold == "looking_down"  # now -9 is the working pose, and 0 is 9 deg below it
+
+
 def test_false_alarm_on_a_head_down_alert_mutes_that_path_for_ten_minutes():
     tl = Timeline()
     tl.run(3000)

@@ -6,7 +6,7 @@ fixture·측정 절차·실물 증거. 자동 시험과 실물 시험의 증거�
 
 | 층 | 명령 | 위치 | 현재 결과 (2026-12-10) |
 | --- | --- | --- | --- |
-| Unit · Integration | `.venv/Scripts/python -m pytest` (`backend/`) | `backend/tests` | 189 통과 |
+| Unit · Integration | `.venv/Scripts/python -m pytest` (`backend/`) | `backend/tests` | 194 통과 |
 | UI Unit | `npm test` (`app/`) | `app/src/**/*.test.ts(x)` | 114 통과 |
 | 타입 | `npm run typecheck` (`app/`) | renderer + electron/e2e | 오류 0 |
 | E2E / Windows | `npm run e2e` (`app/`) | `app/e2e` | 4건. 마지막 실행(영상 표시 반영 뒤, 두 번에 나눠 실행)에서 4건 모두 통과. 그 전의 전체 실행에서는 기준 시나리오가 파일 삭제 대기 15초 초과로 1회 실패했고 단독 재실행에서 통과했다 |
