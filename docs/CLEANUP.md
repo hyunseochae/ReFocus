@@ -102,4 +102,5 @@ cd ../app && npm run typecheck && npm test && npm run e2e
 - 실제 카메라·마이크·Pushover·OpenAI는 쓰지 않았다. 묶음 자체 점검의 얼굴 모델은 빈 그림, 음성 모델은 합성 음성 fixture로 돌렸다.
 - **남겨 둔 것:** `app/stage/`(묶음 약 690 MB)와 `app/release/`(설치 파일 694 MB, 풀린 앱 1.5 GB). 둘 다 `.gitignore`에 있고 `npm run dist`로 다시 만들 수 있다. 설치 파일을 다른 곳에 옮긴 뒤에는 지워도 된다.
 - 패키징 도구(electron-builder 26.18.0)를 `app/`의 devDependency로 추가했다(`package.json`, `package-lock.json`). 빌드 때 Electron·NSIS·7zip을 `%LOCALAPPDATA%\electron-builder\Cache`와 `%LOCALAPPDATA%\electron\Cache`에 내려받았고 그대로 두었다.
-- 사용자 요청으로 `feature/installer` 브랜치에 커밋해 올렸다. **`main`에는 병합하지 않았다** — 다른 PC·실제 카메라로 확인하기 전의 작업이다.
+- 사용자 요청으로 `feature/installer` 브랜치에 커밋해 올렸고, 같은 날 다시 사용자 요청으로 `main`에 fast-forward 병합했다.
+  **다른 PC·실제 카메라로 확인하기 전의 작업이라는 점은 병합 뒤에도 그대로다**(`PROGRESS.md` "설치 파일"의 남은 확인).
