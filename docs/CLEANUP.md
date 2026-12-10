@@ -104,3 +104,15 @@ cd ../app && npm run typecheck && npm test && npm run e2e
 - 패키징 도구(electron-builder 26.18.0)를 `app/`의 devDependency로 추가했다(`package.json`, `package-lock.json`). 빌드 때 Electron·NSIS·7zip을 `%LOCALAPPDATA%\electron-builder\Cache`와 `%LOCALAPPDATA%\electron\Cache`에 내려받았고 그대로 두었다.
 - 사용자 요청으로 `feature/installer` 브랜치에 커밋해 올렸고, 같은 날 다시 사용자 요청으로 `main`에 fast-forward 병합했다.
   **다른 PC·실제 카메라로 확인하기 전의 작업이라는 점은 병합 뒤에도 그대로다**(`PROGRESS.md` "설치 파일"의 남은 확인).
+
+## 2026-12-10 세션 정리 기록 (GitHub 사전 릴리스 · DECISION Status)
+
+- 사용자 요청으로 GitHub에 `v0.1.0` 사전 릴리스를 만들고 설치 파일·고지·SBOM을 올렸다. 태그 `v0.1.0`이 원격에 생겼다(`2c211c5`).
+  이 PC에 GitHub CLI가 없어서, 사용자에게 물은 뒤 `git push`가 쓰는 저장된 로그인(Git Credential Manager)으로 GitHub API를 호출했다.
+  토큰 값은 화면·파일·로그에 남기지 않았고, 새로 설치한 도구도 없다. 저장소는 비공개다.
+- 올리기 전에 풀린 앱 폴더 전체에서 사용자 이름과 빌드 PC 경로가 들어 있는지 찾아봤고 없었다.
+- `DECISION.md`의 Status를 현재 구현 상태로 고쳐 쓰느라 코드를 읽기만 했다. 앱·시험·장치는 실행하지 않았다.
+- 릴리스용 임시 파일(업로드 스크립트, 릴리스 설명, Status 변환 스크립트)은 작업용 임시 폴더에 있었고 삭제함.
+- 남은 Electron·ReFocus·python 프로세스 없음. 설치된 ReFocus 없음(위 기록과 같다).
+- 이 문서 변경(`README.md`의 릴리스 안내, `docs/DECISION.md`, `docs/ENVIRONMENT.md`, `docs/PROGRESS.md`, `docs/CLEANUP.md`)은 릴리스를 올린 뒤에
+  사용자 요청으로 `main`에 커밋해 올렸다. **릴리스 태그(`2c211c5`)에는 들어 있지 않다** — 태그의 문서는 Status가 아직 `확인 대기`로 적힌 판이다.

@@ -56,7 +56,7 @@ npm ci
 | 명령 (`app/`) | 빌드 | 데이터 위치 | 장치·외부 API |
 | --- | --- | --- | --- |
 | `npm start` | 배포 | `%APPDATA%\ReFocus\data` | 실제 카메라·마이크, 실제 Pushover·OpenAI |
-| `npm run start:dev` | dev | `%APPDATA%\ReFocus-dev\data` | 실제 장치 또는 S02의 시뮬레이션 패널. 외부 API는 기본 대역(네트워크 차단) |
+| `npm run start:dev` | dev | `%APPDATA%\ReFocus-dev\data` | 실제 장치 또는 S02의 시뮬레이션 패널. 외부 API는 기본 대역(실제 호출이 나가지 않는다. 네트워크 자체를 막는 것은 아니다 — DEC-035) |
 
 환경 변수(main → backend): `REFOCUS_TOKEN`, `REFOCUS_DATA_DIR`, `REFOCUS_BUILD`, `REFOCUS_PARENT_PID`.
 시험용: `REFOCUS_USER_DATA`(프로필 격리), `REFOCUS_SECRET_STORE=memory`·`REFOCUS_DEV_STT`(dev 빌드에서만 전달).
@@ -90,6 +90,7 @@ npm run e2e:packaged  # 패키징된 ReFocus.exe 기동 시험. 설치본은 REF
 | 설치 파일 | `ReFocus-Setup-0.1.0.exe`, 693,500,452 B, sha256 `2d8bf70499fd7461ada1ac4d51e3e584b583fba8718080f0dc2e29137cfe0709` (2026-12-10 빌드. 다시 빌드하면 해시가 달라진다) |
 | 설치 위치 | `%LOCALAPPDATA%\Programs\refocus` (사용자별, 관리자 권한 불필요), 9,637개 파일 약 1.5 GB |
 | 자료 위치 | `npm start`와 같은 `%APPDATA%\ReFocus\data`. 키는 자격 증명 관리자의 `ReFocus` |
+| 받는 곳 | GitHub 저장소의 `v0.1.0` **사전 릴리스**(2026-12-10 게시, 태그는 커밋 `2c211c5`). 설치 파일·`THIRD_PARTY_NOTICES.txt`·`sbom.cdx.json` 세 개. 올린 뒤 GitHub가 알려 준 크기와 SHA-256이 로컬 파일과 같음을 확인했다. 저장소가 비공개라 접근 권한이 있는 계정만 받을 수 있다 |
 | 설치에 걸린 시간 | 104초, 357초 — 두 번 재서 크게 달랐다. 원인은 확인하지 않았다 (이 PC, 무인 설치 `/S`) |
 | 설치본 기동 | 기동 시험 한 번에 7.8초(설치 직후 첫 실행), 4.6초(두 번째). 실행 뒤 프로그램 폴더의 파일 수·크기·시간 변화 없음 |
 | 설치본의 전사 | 항상 CPU int8. 54.5초 합성 음성에 9~13초(모델 적재 포함, 묶음 자체 점검 기준) |
