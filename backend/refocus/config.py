@@ -87,6 +87,11 @@ LCD_POLL_S = 0.5
 # The state is repeated this often. The firmware drops an alert it has not heard about for
 # 10 s (HOST_TIMEOUT_MS in firmware/src/main.cpp), so a dead backend cannot leave it on.
 LCD_KEEPALIVE_S = 2.0
+# The eyes the firmware can draw (DEC-050), and the values of the setting lcd_design. The
+# position is the protocol: the first is sent as b"q", the next as b"r", and so on, and the
+# firmware numbers its designs the same way. New designs go at the end.
+LCD_DESIGNS = ("round", "pupil", "pixel", "cat", "ring")
+DEFAULT_LCD_DESIGN = "round"
 
 # The LCD's two eyes follow the user's two eyes separately, in four steps each: shut,
 # narrowed, as usual, wide (DEC-049). Display only — none of this takes part in the

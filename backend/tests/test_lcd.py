@@ -16,7 +16,8 @@ from refocus.lcd import LcdLink, NullLcd
 from refocus.orchestrator import Orchestrator
 
 ID = b"REFOCUS-LCD 3 state=0 lids=a flip=0 up=1234\r\n"  # firmware from before each eye had its own step
-ID_V4 = b"REFOCUS-LCD 4 state=0 lids=a flip=0 up=1234\r\n"
+ID_V4 = b"REFOCUS-LCD 4 state=0 lids=a flip=0 up=1234\r\n"  # firmware from before there were several designs
+ID_V5 = b"REFOCUS-LCD 5 state=0 lids=a flip=0 design=0 up=1234\r\n"
 ID_V2 = b"REFOCUS-LCD 2 state=0 flip=0 up=1234\r\n"  # firmware from before the followed lids
 ID_V1 = b"REFOCUS-LCD 1 state=0 up=1234\r\n"  # firmware from before the orientation bytes
 
@@ -68,6 +69,11 @@ class FakePort:
         """The orientation bytes ('n' / 'f') that reached the board, in order."""
         return bytes(b for b in self.written if b in b"nf")
 
+    @property
+    def designs(self) -> bytes:
+        """The design bytes ('q' .. 'u') that reached the board, in order."""
+        return bytes(b for b in self.written if b in b"qrstu")
+
 
 class Bench:
     """A fake USB bus and a clock the test moves by hand."""
@@ -113,6 +119,13 @@ def bench() -> Bench:
 def bench4() -> Bench:
     b = Bench()
     b.plugged["COM3"] = ID_V4
+    return b
+
+
+@pytest.fixture
+def bench5() -> Bench:
+    b = Bench()
+    b.plugged["COM3"] = ID_V5
     return b
 
 
@@ -281,6 +294,9 @@ def test_every_message_is_a_single_byte():
     eyes = [lcd.eyes_byte(left, right) for left in range(4) for right in range(4)]
     assert b"".join(eyes) == b"ABCDEFGHIJKLMNOP"  # sixteen faces, two bits for each eye, nothing else
     assert not set(b"".join(eyes)) & set(b"01oc?nf")
+    designs = b"".join(lcd.design_byte(name) for name in config.LCD_DESIGNS)
+    assert designs == b"qrstu"  # one byte per design, in the order the firmware numbers them
+    assert not set(designs) & (set(b"01oc?nf") | set(b"".join(eyes)))
 
 
 # ----------------------------------------------------------------------------- followed lids (DEC-047)
@@ -497,11 +513,114 @@ def test_a_cable_pulled_while_the_orientation_is_sent_is_survived(bench):
     assert bench.link.connected and bytes(bench.port.written) == b"?f0"
 
 
+# ----------------------------------------------------------------------------- eye designs (DEC-050)
+def test_the_design_byte_follows_the_order_of_the_designs():
+    assert config.LCD_DESIGNS[0] == config.DEFAULT_LCD_DESIGN == "round"  # what a board draws before it is told
+    assert [lcd.design_byte(name) for name in ("round", "pupil", "pixel", "cat", "ring")] == [b"q", b"r", b"s", b"t", b"u"]
+    for unknown in ("heart", "", "Round", "q"):
+        with pytest.raises(ValueError):
+            lcd.design_byte(unknown)
+
+
+def test_the_design_goes_out_on_connection_and_once_per_change(bench5):
+    bench5.pass_after()
+    assert bytes(bench5.port.written) == b"?nq0"  # asked, which way up, which eyes, then the face
+    bench5.link.set_design("cat")
+    bench5.pass_after(0.05)
+    for _ in range(100):
+        bench5.pass_after(0.1)  # 10 s: the face is repeated, the design is not
+    assert bench5.port.designs == b"qt" and len(bench5.port.states) > 3
+    bench5.link.set_design("cat")  # same again: nothing
+    bench5.pass_after(0.05)
+    bench5.link.set_design("round")
+    bench5.pass_after(0.05)
+    assert bench5.port.designs == b"qtq"
+
+
+def test_a_design_chosen_before_the_display_is_there_is_sent_when_it_connects(bench5):
+    bench5.link.set_design("ring")
+    bench5.link.set_flip(True)
+    bench5.pass_after()
+    assert bytes(bench5.port.written) == b"?fu0"
+
+
+@pytest.mark.parametrize("old", [ID_V4, ID, ID_V2, ID_V1])
+def test_firmware_with_one_design_is_never_sent_a_design(old):
+    b = Bench()
+    b.plugged["COM3"] = old
+    b.link.set_design("pixel")
+    b.pass_after()
+    b.link.set_design("cat")
+    for _ in range(50):
+        b.pass_after(0.1)
+    assert b.link.connected and b.port.designs == b""
+    assert b.port.states.startswith(b"0")  # the rest of the link works as before
+
+
+def test_changing_the_design_does_not_disturb_an_alert_or_the_followed_eyes(bench5):
+    bench5.pass_after()
+    bench5.link.set_alert(True)
+    bench5.pass_after(0.1)
+    bench5.link.set_design("pixel")
+    bench5.pass_after(0.1)
+    assert bytes(bench5.port.written) == b"?nq01s"  # no extra face byte, the alert stays as it is
+    bench5.link.set_alert(False)
+    bench5.link.set_lids(False)
+    bench5.link.set_eyes((0, 2))  # a wink
+    bench5.pass_after(0.1)
+    bench5.link.set_design("ring")
+    bench5.pass_after(0.1)
+    assert bytes(bench5.port.written) == b"?nq01sCu"  # the eyes are followed the same way in any design
+
+
+def test_a_replugged_board_is_told_the_design_again(bench5):
+    bench5.link.set_design("cat")
+    bench5.pass_after()
+    first = bench5.port
+    first.broken = True
+    bench5.pass_after(config.LCD_KEEPALIVE_S)
+    assert not bench5.link.connected
+    bench5.pass_after(config.LCD_RESCAN_S)
+    assert bench5.link.connected and bench5.port is not first
+    assert bytes(bench5.port.written) == b"?nt0"
+
+
+def test_a_board_replugged_with_newer_firmware_gets_the_design(bench4):
+    bench4.link.set_design("pupil")
+    bench4.pass_after()
+    first = bench4.port
+    assert first.designs == b""
+    first.broken = True
+    bench4.plugged["COM3"] = ID_V5  # the same port, reflashed
+    bench4.pass_after(config.LCD_KEEPALIVE_S)
+    bench4.pass_after(config.LCD_RESCAN_S)
+    assert bench4.link.connected and bench4.port is not first and bench4.port.designs == b"r"
+
+
+def test_a_cable_pulled_while_the_design_is_sent_is_survived(bench5):
+    bench5.pass_after()
+    bench5.port.broken = True
+    bench5.link.set_design("ring")
+    bench5.pass_after(0.05)  # the design write fails
+    assert not bench5.link.connected
+    bench5.pass_after(config.LCD_RESCAN_S)
+    assert bench5.link.connected and bytes(bench5.port.written) == b"?nu0"
+
+
+def test_an_unknown_design_is_refused_and_the_display_keeps_its_own(bench5):
+    bench5.link.set_design("cat")
+    with pytest.raises(ValueError):
+        bench5.link.set_design("heart")
+    bench5.pass_after()
+    assert bench5.port.designs == b"t"
+
+
 # ----------------------------------------------------------------------------- with sessions
 class RecordingLcd(NullLcd):
     def __init__(self) -> None:
         self.calls: list[bool] = []
         self.flips: list[bool] = []
+        self.designs: list[str] = []
         self.lids: list[bool | None] = []  # changes only; a repeat of the same value is not recorded
         self.lid_calls = 0
         self.eyes: list[tuple[int, int] | None] = []  # changes only, like the lids
@@ -523,6 +642,9 @@ class RecordingLcd(NullLcd):
 
     def set_flip(self, on: bool) -> None:
         self.flips.append(on)
+
+    def set_design(self, name: str) -> None:
+        self.designs.append(name)
 
     def close(self) -> None:
         self.closed += 1
@@ -669,6 +791,61 @@ def test_the_flip_setting_through_the_local_api(rig, shown):
     assert client.patch("/settings", json={"lcd_flip": True}).json()["lcd_flip"] is True
     assert client.patch("/settings", json={"lcd_flip": "yes"}).status_code == 422
     assert shown.flips == [True]
+
+
+def test_the_design_setting_is_round_by_default_and_reaches_the_display(rig, shown):
+    assert rig.orch.get_settings()["lcd_design"] == "round"
+    assert rig.orch.update_settings({"lcd_design": "cat"})["lcd_design"] == "cat"
+    assert shown.designs == ["cat"]
+    rig.orch.update_settings({"lcd_flip": True})  # another setting does not resend it
+    assert shown.designs == ["cat"] and shown.flips == [True]
+    for name in config.LCD_DESIGNS:  # every design the firmware draws can be chosen
+        assert rig.orch.update_settings({"lcd_design": name})["lcd_design"] == name
+    assert shown.designs == ["cat", *config.LCD_DESIGNS]
+
+
+@pytest.mark.parametrize("bad", ["heart", "", "Round", "q", 1, None, True, ["cat"]])
+def test_the_design_setting_takes_only_a_known_design(rig, shown, bad):
+    with pytest.raises(ApiError):
+        rig.orch.update_settings({"lcd_design": bad})
+    assert shown.designs == [] and rig.orch.get_settings()["lcd_design"] == "round"
+
+
+def test_the_stored_design_is_given_to_the_display_at_start(rig):
+    def boot() -> RecordingLcd:
+        display = RecordingLcd()
+        Orchestrator(
+            db=rig.db, clock=rig.clock, paths=rig.paths, secrets=rig.secrets, camera=rig.camera, mic=rig.mic,
+            push=rig.push, executor=rig.executor, sync_io=True, lcd=display,
+        )
+        return display
+
+    assert boot().designs == ["round"]
+    rig.orch.update_settings({"lcd_design": "ring"})
+    assert boot().designs == ["ring"]  # the next launch starts with what was saved
+    rig.db.set_setting("lcd_design", "a design this build does not have")
+    assert boot().designs == ["round"]  # never a name the display link would refuse
+
+
+def test_the_design_can_be_changed_during_a_session_without_touching_it(rig, shown):
+    rig.start()
+    eid = confirm(rig)
+    rig.orch.update_settings({"lcd_design": "pixel"})
+    assert rig.phase == "ALERTING" and rig.orch.event.eid == eid
+    assert shown.calls == [True] and shown.designs == ["pixel"]
+
+
+def test_the_design_setting_through_the_local_api(rig, shown):
+    from fastapi.testclient import TestClient
+
+    from refocus.api import create_app
+
+    token = "k" * 48
+    client = TestClient(create_app(rig.orch, token), headers={config.AUTH_HEADER: token})
+    assert client.get("/settings").json()["lcd_design"] == "round"
+    assert client.patch("/settings", json={"lcd_design": "pupil"}).json()["lcd_design"] == "pupil"
+    assert client.patch("/settings", json={"lcd_design": "heart"}).status_code == 422
+    assert shown.designs == ["pupil"]
 
 
 # ----------------------------------------------------------------------------- lids from a session (DEC-047)

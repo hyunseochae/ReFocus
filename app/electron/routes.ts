@@ -93,7 +93,7 @@ export function toApiCall(name: CommandName, payload: unknown): ApiCall {
       return {
         method: 'PATCH',
         path: '/settings',
-        body: pick(obj(payload), ['sensitivity', 'retention_days', 'prevent_sleep', 'camera_id', 'mic_id', 'summary_model', 'monthly_budget_usd', 'lcd_flip']),
+        body: pick(obj(payload), ['sensitivity', 'retention_days', 'prevent_sleep', 'camera_id', 'mic_id', 'summary_model', 'monthly_budget_usd', 'lcd_flip', 'lcd_design']),
       };
     case 'secrets.get':
       return { method: 'GET', path: '/secrets' };

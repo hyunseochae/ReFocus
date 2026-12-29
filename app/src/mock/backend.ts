@@ -194,6 +194,7 @@ export function createMockBridge(opts: MockOptions): Bridge {
       summary_model: 'gpt-6.1-terra',
       monthly_budget_usd: 3,
       lcd_flip: false,
+      lcd_design: 'round',
     },
     secrets: { pushover_user_key: 'u1mockmockmock3fK2', pushover_app_token: 'a1mockmockmock9QxT', openai_api_key: 'sk-mockmockmockW7pd' },
     notes: seed.notes,

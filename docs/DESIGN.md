@@ -31,6 +31,7 @@
 | S13 학습 기록 | `#/history[/<sid>]` | `History.tsx` (일별 통계·차트 없음 — FR-37은 P1) |
 | S14 환경 설정 | `#/settings` | `Settings.tsx` |
 | S15 오류·연결 실패 | `#/errors` | `Errors.tsx` |
+| 펫 (명세 밖, DEC-051) | `#/pet` — 주 메뉴에서 학습 기록과 환경 설정 사이 | `Pet.tsx`, `components/EyeDesignPicker.tsx`. 표정 LCD의 지금 모습(설정값으로 그린 그림) · 눈 디자인 다섯 가지 · 화면 방향. 보드의 연결 여부는 보여 주지 않는다 |
 | 감지 확인 (명세 밖, DEC-043) | 별도 창 `#/check` (480×860) | `app/src/check/` — `CheckApp.tsx`, `CheckChart.tsx`, `view.ts`, `check.css`. 창 생성은 `app/electron/check/window.ts` |
 
 코드 → 한국어 문구는 `app/src/lib/copy.ts` 한 곳에서 관리한다.

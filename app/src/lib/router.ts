@@ -9,6 +9,7 @@ export type RouteName =
   | 'notes'
   | 'note'
   | 'history'
+  | 'pet'
   | 'settings'
   | 'errors'
   | 'overlay'
@@ -54,6 +55,7 @@ export function parseRoute(input: string | null | undefined): Route {
     case 'setup':
     case 'calibration':
     case 'recovery':
+    case 'pet':
     case 'settings':
     case 'errors':
     case 'overlay':

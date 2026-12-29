@@ -192,6 +192,12 @@ export interface Snapshot {
   errors: AppError[];
 }
 
+/**
+ * The eyes the expression LCD can draw (DEC-050). The same names, in the same order, as the
+ * backend's `config.LCD_DESIGNS`.
+ */
+export type LcdDesign = 'round' | 'pupil' | 'pixel' | 'cat' | 'ring';
+
 export interface Settings {
   sensitivity: Sensitivity;
   retention_days: RetentionDays;
@@ -207,6 +213,11 @@ export interface Settings {
    * is connected; applied the next time one is.
    */
   lcd_flip: boolean;
+  /**
+   * Which eyes the expression LCD draws (DEC-050). Default 'round'. Stored even when no
+   * display is connected; a display with older firmware keeps its one design.
+   */
+  lcd_design: LcdDesign;
 }
 
 export type SecretName = 'pushover_user_key' | 'pushover_app_token' | 'openai_api_key';

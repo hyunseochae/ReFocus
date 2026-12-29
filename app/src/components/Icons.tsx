@@ -33,9 +33,17 @@ export type IconName =
   | 'lock'
   | 'disk'
   | 'minus'
-  | 'link';
+  | 'link'
+  | 'pet';
 
 const PATHS: Record<IconName, ReactNode> = {
+  // The expression LCD: a small screen with two eyes.
+  pet: (
+    <>
+      <rect x="3.75" y="6.75" width="16.5" height="10.5" rx="3.5" />
+      <path d="M9.25 10.5v3M14.75 10.5v3" />
+    </>
+  ),
   dashboard: (
     <>
       <circle cx="12" cy="12" r="8.25" />

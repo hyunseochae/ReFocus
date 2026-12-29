@@ -57,6 +57,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Expression LCD drawn turned 180 degrees, for a board mounted with its USB connector on
     # the right (DEC-046). Stored whether or not a display is connected.
     "lcd_flip": False,
+    # Which eyes the expression LCD draws, one of config.LCD_DESIGNS (DEC-050). Stored
+    # whether or not a display is connected.
+    "lcd_design": config.DEFAULT_LCD_DESIGN,
 }
 
 
@@ -172,6 +175,9 @@ class Orchestrator:
         self._stopping = False
         self._secret_flags = {"pushover": False, "openai": False}
         self.lcd.set_flip(bool(self._setting("lcd_flip")))
+        stored_design = self._setting("lcd_design")
+        # A value this build does not know (a design removed later, an edited database) is the default.
+        self.lcd.set_design(stored_design if stored_design in config.LCD_DESIGNS else config.DEFAULT_LCD_DESIGN)
 
     # ================================================================== lifecycle
     def startup(self) -> None:
@@ -286,6 +292,7 @@ class Orchestrator:
             "summary_model": lambda v: isinstance(v, str) and 0 < len(v) <= 80,
             "monthly_budget_usd": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 100,
             "lcd_flip": lambda v: isinstance(v, bool),
+            "lcd_design": lambda v: isinstance(v, str) and v in config.LCD_DESIGNS,
         }
         for key, value in patch.items():
             if key not in checks or not checks[key](value):
@@ -302,6 +309,8 @@ class Orchestrator:
                 self.storage.expire(patch["retention_days"], self.jobs)
             if "lcd_flip" in patch:
                 self.lcd.set_flip(patch["lcd_flip"])
+            if "lcd_design" in patch:
+                self.lcd.set_design(patch["lcd_design"])
             self._mark_dirty()
             self._flush()
             return self.get_settings()

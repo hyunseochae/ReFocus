@@ -7,8 +7,9 @@ backend tells it which face to show, one byte:
               (shut, narrowed, as usual, wide)              -> calm eyes drawn that way (DEC-049)
   b"o" b"c"   the same for firmware that knows only both lids open / both closed (DEC-047)
   b"0"        anything else                                 -> calm eyes that blink by themselves
-and which way up to draw it: b"n" upright (USB connector on the left) or b"f" turned 180
-degrees, from the user's setting. Those bytes are all that leaves the PC on this link: two
+and, from the user's settings, which way up to draw it — b"n" upright (USB connector on the
+left) or b"f" turned 180 degrees — and which eyes to draw: b"q" .. b"u", one of
+config.LCD_DESIGNS (DEC-050). Those bytes are all that leaves the PC on this link: two
 bits per eye, never a frame, a landmark, a measurement, a score, a transcript or a name. The
 only thing read back is the line the firmware answers b"?" with.
 
@@ -40,6 +41,8 @@ LIDS_SINCE_VERSION = 3  # older firmware ignores b"o" / b"c" and would be left s
 EYES_SINCE_VERSION = 4  # ... and firmware before this one ignores the bytes for each eye
 EYE_STEPS = 4  # shut, narrowed, as usual, wide — the numbering of refocus.detection
 _EYES_BASE = ord("A")
+DESIGN_SINCE_VERSION = 5  # firmware before this one has one design and ignores the bytes for others
+_DESIGN_BASE = ord("q")
 
 
 def eyes_byte(left: int, right: int) -> bytes:
@@ -48,6 +51,14 @@ def eyes_byte(left: int, right: int) -> bytes:
     if not (0 <= left < EYE_STEPS and 0 <= right < EYE_STEPS):
         raise ValueError("an eye is drawn in one of four steps")
     return bytes([_EYES_BASE + left * EYE_STEPS + right])
+
+
+def design_byte(name: str) -> bytes:
+    """The byte that tells the board which eyes to draw: b"q" for the first of
+    config.LCD_DESIGNS, b"r" for the next, and so on."""
+    if name not in config.LCD_DESIGNS:
+        raise ValueError("not one of the eye designs")
+    return bytes([_DESIGN_BASE + config.LCD_DESIGNS.index(name)])
 
 
 class NullLcd:
@@ -68,6 +79,9 @@ class NullLcd:
         pass
 
     def set_flip(self, on: bool) -> None:
+        pass
+
+    def set_design(self, name: str) -> None:
         pass
 
     def close(self) -> None:
@@ -126,11 +140,13 @@ class LcdLink:
         self._want_lids: bool | None = None  # None: not being watched. False: open. True: closed.
         self._want_eyes: tuple[int, int] | None = None  # the same frame eye by eye; also set for a wink
         self._want_flip = False
+        self._want_design = design_byte(config.DEFAULT_LCD_DESIGN)
         self._version = 0  # what the connected firmware said it speaks
         self._port: Any = None
         self._device: str | None = None
         self._sent: bytes | None = None
         self._sent_flip: bytes | None = None
+        self._sent_design: bytes | None = None
         self._last_write_s = 0.0
         self._next_scan_s = float("-inf")
         self._said: str | None = None
@@ -180,6 +196,14 @@ class LcdLink:
         on = bool(on)
         if on != self._want_flip:
             self._want_flip = on
+            self._wake.set()
+
+    def set_design(self, name: str) -> None:
+        """Which eyes are drawn (the user's setting), one of config.LCD_DESIGNS; any other
+        name is a ValueError. Returns at once, like set_alert."""
+        want = design_byte(name)
+        if want != self._want_design:
+            self._want_design = want
             self._wake.set()
 
     def close(self) -> None:
@@ -234,6 +258,13 @@ class LcdLink:
                 if not self._write(flip, now):
                     return
                 self._sent_flip = flip
+            # The design likewise: on a change and after every (re)connection, and the board
+            # keeps it. Firmware with a single design is not sent a byte it does not know.
+            design = self._want_design
+            if design != self._sent_design and self._version >= DESIGN_SINCE_VERSION:
+                if not self._write(design, now):
+                    return
+                self._sent_design = design
             want = self._face()
             if want != self._sent or now - self._last_write_s >= config.LCD_KEEPALIVE_S:
                 if self._write(want, now):
@@ -274,6 +305,7 @@ class LcdLink:
                 continue
             if version:
                 self._port, self._device, self._sent, self._sent_flip = port, device, None, None
+                self._sent_design = None
                 self._version = version
                 self._say(f"{device}: display connected (protocol {version})")
                 return
@@ -306,6 +338,7 @@ class LcdLink:
     def _drop(self, why: str | None) -> None:
         _close_quietly(self._port)
         self._port, self._device, self._sent, self._sent_flip = None, None, None, None
+        self._sent_design = None
         self._version = 0
         if why:
             self._say(why)

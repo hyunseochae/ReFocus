@@ -16,6 +16,7 @@ const NAV: NavItem[] = [
   { to: '/', label: '대시보드', icon: 'dashboard', match: ['dashboard', 'setup', 'calibration', 'recovery'] },
   { to: '/notes', label: '복구 노트', icon: 'note', match: ['notes', 'note'] },
   { to: '/history', label: '학습 기록', icon: 'history', match: ['history'] },
+  { to: '/pet', label: '펫', icon: 'pet', match: ['pet'] },
   { to: '/settings', label: '환경 설정', icon: 'settings', match: ['settings'] },
 ];
 

@@ -15,6 +15,7 @@ import { History } from './screens/History';
 import { NoteDetail } from './screens/NoteDetail';
 import { NotesList } from './screens/NotesList';
 import { Onboarding } from './screens/Onboarding';
+import { Pet } from './screens/Pet';
 import { Recovery } from './screens/Recovery';
 import { Settings } from './screens/Settings';
 
@@ -36,6 +37,8 @@ function Screen({ route, snapshot, wizard }: { route: Route; snapshot: Snapshot;
       return <NoteDetail sid={route.param ?? ''} snapshot={snapshot} />;
     case 'history':
       return <History sid={route.param} snapshot={snapshot} />;
+    case 'pet':
+      return <Pet />;
     case 'settings':
       return <Settings snapshot={snapshot} />;
     case 'errors':

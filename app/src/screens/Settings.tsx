@@ -260,18 +260,12 @@ export function Settings({ snapshot }: { snapshot: Snapshot }) {
             </Card>
           )}
 
-          {value && (
-            <Card title="표정 LCD" icon="eye">
-              <Toggle
-                checked={value.lcd_flip}
-                onChange={(lcd_flip) => void update({ lcd_flip })}
-                disabled={save.pending}
-                label="화면 위아래 뒤집기"
-                description="기본은 꺼짐이며, 보드의 전원(USB) 단자가 왼쪽에 올 때 눈이 바로 보입니다. 단자가 오른쪽에 오도록 달았다면 켜세요. 보드가 방향을 기억하고, 지금 연결돼 있지 않으면 다음에 연결될 때 적용됩니다."
-              />
-              <p className="field__hint">USB로 꽂는 선택 장치입니다. 없으면 이 설정은 아무 일도 하지 않습니다.</p>
-            </Card>
-          )}
+          <Card title="펫 (표정 LCD)" icon="pet">
+            <p className="muted">표정 LCD의 눈 디자인과 화면 방향은 펫 화면에서 정합니다.</p>
+            <div className="card__actions">
+              <Button onClick={() => navigate('/pet')}>펫 열기</Button>
+            </div>
+          </Card>
 
           <Card title="기기" icon="camera">
             <p className="muted">웹캠·마이크 선택과 실물 알림 테스트는 기기 연결 화면에서 합니다.</p>

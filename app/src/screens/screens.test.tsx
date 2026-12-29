@@ -1,11 +1,15 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EYE_DESIGNS } from '../components/EyeDesignPicker';
+import { Sidebar } from '../components/Sidebar';
+import { parseRoute } from '../lib/router';
 import type { NoteDetail as NoteDetailData, Settings as SettingsData, Snapshot } from '../shared/contract';
 import { callsOf, makeBridge, makeSnapshot, renderWithBridge } from '../test/helpers';
 import { Dashboard } from './Dashboard';
 import { AwakeValue } from './History';
 import { NoteDetail } from './NoteDetail';
 import { KEY_GUARD, OverlayApp } from './Overlay';
+import { Pet } from './Pet';
 import { Settings } from './Settings';
 
 const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
@@ -381,9 +385,9 @@ describe('S12 evidence navigation', () => {
   });
 });
 
-/* ───────── S14 ───────── */
+/* ───────── Pet (outside the spec's screens, DEC-051) ───────── */
 
-describe('S14 expression LCD orientation (DEC-046)', () => {
+describe('pet screen: the expression LCD (DEC-046, DEC-050, DEC-051)', () => {
   const stored: SettingsData = {
     sensitivity: 'standard',
     retention_days: 7,
@@ -393,28 +397,77 @@ describe('S14 expression LCD orientation (DEC-046)', () => {
     summary_model: 'm',
     monthly_budget_usd: 3,
     lcd_flip: false,
+    lcd_design: 'round',
   };
-
-  it('is off by default and saves only that one setting when switched', async () => {
-    const bridge = makeBridge({
+  const settingsBridge = () =>
+    makeBridge({
       'settings.get': () => ({ ...stored }),
       'settings.update': (patch) => ({ ...stored, ...(patch as Partial<SettingsData>) }),
       'secrets.get': () => ({ masked: { pushover_user_key: null, pushover_app_token: null, openai_api_key: null } }),
     });
+
+  it('is in the main menu, and the route marks it as the current page', () => {
+    expect(parseRoute('#/pet')).toEqual({ name: 'pet', path: '/pet', param: null });
     const snapshot = makeSnapshot();
-    renderWithBridge(<Settings snapshot={snapshot} />, bridge, snapshot);
+    render(<Sidebar snapshot={snapshot} route={parseRoute('/pet')} backendAlive />);
+    const menu = screen.getByRole('navigation', { name: '주 메뉴' });
+    expect(within(menu).getAllByRole('link').map((a) => a.textContent)).toEqual(['대시보드', '복구 노트', '학습 기록', '펫', '환경 설정']);
+    const pet = within(menu).getByRole('link', { name: '펫' });
+    expect(pet.getAttribute('href')).toBe('#/pet');
+    expect(pet.getAttribute('aria-current')).toBe('page');
+    expect(within(menu).getByRole('link', { name: '환경 설정' }).getAttribute('aria-current')).toBeNull();
+  });
+
+  it('turns the picture: off by default, saves only that one setting, and the picture of the board follows', async () => {
+    const bridge = settingsBridge();
+    const snapshot = makeSnapshot();
+    renderWithBridge(<Pet />, bridge, snapshot);
 
     const flip = await screen.findByRole('switch', { name: '화면 위아래 뒤집기' });
     expect(flip.getAttribute('aria-checked')).toBe('false');
     // The description says which way round "off" is, in the user's own terms.
     expect(screen.getByText(/전원\(USB\) 단자가 왼쪽에 올 때 눈이 바로 보입니다/)).toBeTruthy();
+    expect(screen.getByText(/전원\(USB\) 단자가 왼쪽$/)).toBeTruthy();
 
     fireEvent.click(flip);
     await waitFor(() => expect(flip.getAttribute('aria-checked')).toBe('true'));
     expect(callsOf(bridge, 'settings.update')).toEqual([{ lcd_flip: true }]);
+    expect(screen.getByText(/전원\(USB\) 단자가 오른쪽$/)).toBeTruthy();
 
     fireEvent.click(flip);
     await waitFor(() => expect(flip.getAttribute('aria-checked')).toBe('false'));
     expect(callsOf(bridge, 'settings.update')).toEqual([{ lcd_flip: true }, { lcd_flip: false }]);
+  });
+
+  it('offers the five eye designs and saves only the one picked (DEC-050)', async () => {
+    const bridge = settingsBridge();
+    const snapshot = makeSnapshot();
+    renderWithBridge(<Pet />, bridge, snapshot);
+
+    const group = await screen.findByRole('group', { name: '눈 디자인' });
+    const radios = within(group).getAllByRole('radio') as HTMLInputElement[];
+    // One radio per design of the contract, named in the user's words, the stored one checked.
+    expect(EYE_DESIGNS.map((d) => d.value)).toEqual(['round', 'pupil', 'pixel', 'cat', 'ring']);
+    expect(radios).toHaveLength(EYE_DESIGNS.length);
+    expect(radios.filter((r) => r.checked)).toEqual([within(group).getByRole('radio', { name: /둥근 눈/ })]);
+
+    const cat = within(group).getByRole('radio', { name: /고양이/ }) as HTMLInputElement;
+    fireEvent.click(cat);
+    await waitFor(() => expect(cat.checked).toBe(true));
+    expect(callsOf(bridge, 'settings.update')).toEqual([{ lcd_design: 'cat' }]);
+    expect(radios.filter((r) => r.checked)).toEqual([cat]);
+    // The picture of the board as it is set now names the design that was picked.
+    expect(screen.getByText('고양이', { selector: 'strong' })).toBeTruthy();
+  });
+
+  it('is where the settings screen sends the user, instead of repeating the controls (S14)', async () => {
+    const bridge = settingsBridge();
+    const snapshot = makeSnapshot();
+    renderWithBridge(<Settings snapshot={snapshot} />, bridge, snapshot);
+
+    fireEvent.click(await screen.findByRole('button', { name: '펫 열기' }));
+    expect(window.location.hash).toBe('#/pet');
+    expect(screen.queryByRole('switch', { name: '화면 위아래 뒤집기' })).toBeNull();
+    expect(screen.queryByRole('group', { name: '눈 디자인' })).toBeNull();
   });
 });
