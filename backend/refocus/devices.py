@@ -101,6 +101,8 @@ def features_from_result(result: Any, t_ms: int, width: int, height: int) -> tup
         points.append(round(float(lm[idx].y), 4))
     preview = {"valid": True, "reason": None, "points": points, "eyes": _PREVIEW_EYES, "r": None, "ear": None, "pitch_deg": None, "yaw_deg": None}
 
+    # In the face mesh the points of _EYE_A lie on the person's own right eye (left in an
+    # unmirrored picture) and those of _EYE_B on the person's own left eye.
     ear_a, ear_b = _eye_ear(pts, _EYE_A), _eye_ear(pts, _EYE_B)
     if ear_a is None or ear_b is None:
         return Frame.invalid(t_ms, "eye_width_zero"), {**preview, "valid": False, "reason": "occluded"}
@@ -116,10 +118,17 @@ def features_from_result(result: Any, t_ms: int, width: int, height: int) -> tup
         return Frame.invalid(t_ms, "turned"), {**preview, "valid": False, "reason": "occluded"}
     hi, lo = max(ear_a, ear_b), min(ear_a, ear_b)
     if hi > 0.15 and lo / hi < OCCLUSION_EAR_RATIO:
-        return Frame.invalid(t_ms, "occluded"), {**preview, "valid": False, "reason": "occluded"}
+        # For the judgement one eye is hidden and the frame does not count. The two readings
+        # still travel with it: a wink reads exactly like this, and the expression LCD may
+        # draw one (DEC-049). Nothing else uses them.
+        hidden = Frame(
+            t_ms=t_ms, valid=False, invalid_reason="occluded",
+            ear_left=ear_b, ear_right=ear_a, pitch_deg=pitch, yaw_deg=yaw,
+        )
+        return hidden, {**preview, "valid": False, "reason": "occluded"}
     ear = (ear_a + ear_b) / 2.0
     preview["ear"] = round(ear, 4)
-    return Frame(t_ms=t_ms, valid=True, ear=ear, pitch_deg=pitch, yaw_deg=yaw), preview
+    return Frame(t_ms=t_ms, valid=True, ear=ear, ear_left=ear_b, ear_right=ear_a, pitch_deg=pitch, yaw_deg=yaw), preview
 
 
 class OpenCvCamera:

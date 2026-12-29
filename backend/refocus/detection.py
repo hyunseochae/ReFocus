@@ -43,6 +43,8 @@ FaceState = Literal["ok", "unrecognized", "away"]
 ConfirmReason = Literal["eye_closure", "nod_pattern", "head_down"]
 Hold = Literal["typing", "looking_down", "turned"]
 Lids = Literal["open", "closed"]
+# How the expression LCD draws one eye (DEC-049).
+EYE_SHUT, EYE_NARROW, EYE_USUAL, EYE_WIDE = 0, 1, 2, 3
 
 # The open-eye pose never drifts further above (more raised than) the most lowered open-eye
 # pose this session has seen in the last few minutes.
@@ -65,6 +67,11 @@ class Frame:
     valid: bool
     invalid_reason: InvalidReason | None = None
     ear: float | None = None  # mean of both eyes
+    # Each eye by itself, the user's own left and right. Only the expression LCD reads them
+    # (DEC-049). They also travel with an "occluded" frame — one eye far smaller than the
+    # other, which the judgement treats as hidden and which is also what a wink looks like.
+    ear_left: float | None = None
+    ear_right: float | None = None
     pitch_deg: float | None = None  # raw head pitch, positive = looking down
     yaw_deg: float | None = None  # raw head yaw
     # Milliseconds since the last keyboard / mouse input on this PC (None = unknown).
@@ -108,6 +115,80 @@ class DetectorOutput:
     # whenever they were not observed: no face, turned away, or a closed-looking lid in a
     # frame where judgement is held (head down, hands on the keyboard). Never a guess.
     lids: Lids | None = None
+    # The same frame eye by eye, (the user's left, the user's right), each EYE_SHUT ..
+    # EYE_WIDE (DEC-049). Set whenever `lids` is, and also for a wink, which the judgement
+    # itself does not read. Both shut exactly when `lids` is "closed".
+    eyes: tuple[int, int] | None = None
+
+
+class _EyeTrack:
+    """One eye: how open it has usually been in this session, and the step it is drawn at."""
+
+    def __init__(self) -> None:
+        self._samples: deque = deque()  # (t, ear) of open frames
+        self._sampled_ms: int | None = None
+        self._usual: float | None = None
+        self._recent: deque = deque(maxlen=config.EYE_SMOOTH_FRAMES)
+        self._open_step = EYE_USUAL
+
+    def forget_recent(self) -> None:
+        """The eye went unobserved: what it did before says nothing about the next frame."""
+        self._recent.clear()
+        self._open_step = EYE_USUAL
+
+    def learn(self, t: int, ear: float) -> None:
+        if self._sampled_ms is not None and (t - self._sampled_ms) < config.EYE_REF_SAMPLE_MS:
+            return
+        self._sampled_ms = t
+        self._samples.append((t, ear))
+        horizon = t - config.EYE_REF_WINDOW_MS
+        while self._samples and self._samples[0][0] < horizon:
+            self._samples.popleft()
+        if len(self._samples) >= config.EYE_REF_MIN_SAMPLES:
+            self._usual = median(e for _, e in self._samples)
+
+    def step(self, ear: float, shut_below: float) -> int:
+        if ear < shut_below:
+            return EYE_SHUT  # at once: a lid shuts faster than three frames
+        self._recent.append(ear)
+        if self._usual is None or self._usual <= 0:
+            return EYE_USUAL  # nothing to compare with yet
+        opening = median(self._recent) / self._usual
+        was = self._open_step
+        if opening < config.EYE_NARROW_BELOW or (was == EYE_NARROW and opening < config.EYE_NARROW_UNTIL):
+            now = EYE_NARROW
+        elif opening >= config.EYE_WIDE_FROM or (was == EYE_WIDE and opening >= config.EYE_WIDE_UNTIL):
+            now = EYE_WIDE
+        else:
+            now = EYE_USUAL
+        self._open_step = now
+        return now
+
+
+class EyeSteps:
+    """How the expression LCD draws each of the user's eyes (DEC-049) — display only.
+
+    An eye is shut below the threshold the judgement uses, applied to that eye alone. An
+    open eye is narrowed, as usual or wide by comparison with how open that eye has usually
+    been in this session; the comparison is learned from frames where the lids were
+    observed, never from a stored number."""
+
+    def __init__(self) -> None:
+        self._left = _EyeTrack()
+        self._right = _EyeTrack()
+
+    def forget_recent(self) -> None:
+        self._left.forget_recent()
+        self._right.forget_recent()
+
+    def read(self, t: int, ear_left: float, ear_right: float, shut_below: float, learn: bool) -> tuple[int, int]:
+        steps = (self._left.step(ear_left, shut_below), self._right.step(ear_right, shut_below))
+        if learn:
+            if steps[0] != EYE_SHUT:
+                self._left.learn(t, ear_left)
+            if steps[1] != EYE_SHUT:
+                self._right.learn(t, ear_right)
+        return steps
 
 
 @dataclass
@@ -150,6 +231,8 @@ class Detector:
     event_open: bool = False
     _level: Level = "normal"
     _face: FaceState = "ok"
+    # --- the expression LCD's eyes (display only, DEC-049) ---
+    _eyes: EyeSteps = field(default_factory=EyeSteps)
 
     @property
     def close_threshold(self) -> float:
@@ -174,6 +257,7 @@ class Detector:
         if gap_broken:
             # The stretch without frames is unobserved time: continuity is lost.
             self._reset_continuous()
+            self._eyes.forget_recent()
 
         if not frame.valid or frame.ear is None or frame.pitch_deg is None or frame.yaw_deg is None:
             if frame.invalid_reason == "turned":
@@ -181,6 +265,9 @@ class Detector:
             else:
                 self._on_invalid(t)
             self._track_input(frame, t, out)
+            out.eyes = self._wink(frame)
+            if out.eyes is None:
+                self._eyes.forget_recent()
             return self._finish(out, t)
 
         self._invalid_since = None
@@ -200,6 +287,7 @@ class Detector:
             out.lids = "open"
         elif self._hold is None:  # the same frames the closure timer counts
             out.lids = "closed"
+        out.eyes = self._eye_steps(frame, out.lids, lowered)
         self._update_head_down(t, r, lowered, typing)
         self._update_nod(t, head_low)
         self._update_awake_hold(t, r, out)
@@ -234,6 +322,7 @@ class Detector:
         out = DetectorOutput()
         if self._last_frame_ms is not None and (now_ms - self._last_frame_ms) > config.MAX_FRAME_GAP_MS:
             self._reset_continuous()
+            self._eyes.forget_recent()
             if self._invalid_since is None:
                 self._invalid_since = self._last_valid_ms if self._last_valid_ms is not None else self._last_frame_ms
         return self._finish(out, now_ms)
@@ -296,6 +385,31 @@ class Detector:
         out.face = self._face
         out.hold = self._hold
         return out
+
+    # The expression LCD's eyes. Nothing below changes what is judged.
+    def _eye_steps(self, frame: Frame, lids: Lids | None, lowered: bool) -> tuple[int, int] | None:
+        if lids is None:
+            self._eyes.forget_recent()
+            return None
+        if lids == "closed":
+            return (EYE_SHUT, EYE_SHUT)  # the display shuts both eyes exactly when the closure is counted
+        # A source without readings per eye (a synthetic frame) has two equal eyes.
+        left = frame.ear_left if frame.ear_left is not None else frame.ear
+        right = frame.ear_right if frame.ear_right is not None else frame.ear
+        # With the head down the lids are partly hidden: such frames do not teach what "usual" is.
+        return self._eyes.read(frame.t_ms, left, right, self.close_threshold * self.baseline.ear_open, learn=not lowered)
+
+    def _wink(self, frame: Frame) -> tuple[int, int] | None:
+        """One eye far smaller than the other is "hidden" for the judgement. With the face
+        toward the camera and the head up it is drawn as it reads: one eye shut, one open."""
+        if frame.invalid_reason != "occluded" or frame.ear_left is None or frame.ear_right is None:
+            return None
+        if frame.yaw_deg is None or abs(frame.yaw_deg) > config.WINK_MAX_YAW_DEG:
+            return None  # turned: the far eye only looks smaller
+        if frame.pitch_deg is None or (frame.pitch_deg - self.pose_ref) >= config.HEAD_LOW_DEG:
+            return None
+        shut_below = self.close_threshold * self.baseline.ear_open
+        return self._eyes.read(frame.t_ms, frame.ear_left, frame.ear_right, shut_below, learn=False)
 
     def _reset_continuous(self) -> None:
         self._in_run = False

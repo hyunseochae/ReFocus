@@ -861,6 +861,7 @@ class Orchestrator:
         self.db.execute("UPDATE session SET last_alive_ms = ? WHERE sid = ?", (s.rel(now), s.sid))
         self._close_camera()
         self.lcd.set_lids(None)  # nobody is being watched any more
+        self.lcd.set_eyes(None)
         self._close_mic("paused")
         self._checkpoint_recording()
         s.pause_reason = reason
@@ -991,9 +992,10 @@ class Orchestrator:
             out = self.detector.feed(frame)
             self._last_frame_ms = frame.t_ms
             self._last_evidence = out.drowsy_evidence
-            # The expression LCD blinks with the user (DEC-047): one bit, and only when the
-            # lids were really observed in this frame.
+            # The expression LCD follows the user's eyes (DEC-047, DEC-049): a step per eye,
+            # and only when the lids were really observed in this frame.
             self.lcd.set_lids(None if out.lids is None else out.lids == "closed")
+            self.lcd.set_eyes(out.eyes)
             if self.check.watching:
                 self.check.note(out)
                 self._emit_check(frame, preview, out, self.detector, "session")
@@ -1308,6 +1310,7 @@ class Orchestrator:
                     # No frame for a while is unobserved time: the LCD must not keep showing
                     # the lids of the last frame, closed or open.
                     self.lcd.set_lids(None)
+                    self.lcd.set_eyes(None)
                 self._apply_detection(out, now)
                 if self.session is not None and now - s.last_persist_ms >= PERSIST_EVERY_MS:
                     s.last_persist_ms = now

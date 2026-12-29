@@ -5,6 +5,12 @@ with open eyes, looking toward the teacher, eyes closed …). Nothing is capture
 user presses 시작. Only numbers derived from face landmarks are written — never an image.
 
   python scripts/diagnose_eyes.py <output.jsonl>
+  python scripts/diagnose_eyes.py <output.jsonl> --eyes
+
+--eyes walks through the poses the expression LCD mirrors eye by eye (DEC-049): eyes as
+usual, wide, narrowed, a wink with each eye. Each row holds both eyes' readings (`ear_a` is
+the person's own right eye, `ear_b` the left), so the step limits in config.py can be set
+from a real face.
 """
 
 from __future__ import annotations
@@ -29,6 +35,15 @@ PHASES = [
     ("closed_front", "화면을 향한 채로 눈을 감으세요 (삐삐 소리가 날 때까지)", 7.0, True),
     ("closed_down", "조는 것처럼 고개를 떨구고 눈을 감으세요 (삐삐 소리가 날 때까지)", 7.0, True),
     ("blink", "화면을 보면서 평소처럼 자연스럽게 깜빡이세요", 7.0, False),
+]
+
+EYE_PHASES = [
+    ("usual", "노트북 화면을 평소처럼 보세요", 6.0, False),
+    ("wide", "눈을 크게 뜨고 화면을 보세요", 5.0, False),
+    ("narrow", "눈을 가늘게 뜨고 화면을 보세요", 5.0, False),
+    ("wink_left", "왼쪽 눈만 감으세요 (오른쪽 눈은 뜬 채로, 얼굴은 화면을 향하게)", 5.0, False),
+    ("wink_right", "오른쪽 눈만 감으세요 (왼쪽 눈은 뜬 채로, 얼굴은 화면을 향하게)", 5.0, False),
+    ("blink", "화면을 보면서 평소처럼 자연스럽게 깜빡이세요", 5.0, False),
 ]
 
 EYE_A_RING = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246]
@@ -213,10 +228,14 @@ class Capture(threading.Thread):
 def main() -> int:
     import tkinter as tk
 
-    if len(sys.argv) < 2:
-        print("usage: diagnose_eyes.py <output.jsonl>")
+    global PHASES
+    paths = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if not paths:
+        print("usage: diagnose_eyes.py <output.jsonl> [--eyes]")
         return 2
-    out_path = Path(sys.argv[1])
+    if "--eyes" in sys.argv:
+        PHASES = EYE_PHASES
+    out_path = Path(paths[0])
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     root = tk.Tk()
@@ -230,7 +249,7 @@ def main() -> int:
     body = tk.Label(
         root,
         text=(
-            "안내에 따라 7가지 자세를 차례로 취해 주세요.\n"
+            f"안내에 따라 {len(PHASES)}가지 자세를 차례로 취해 주세요.\n"
             "자세마다 4초 준비 후 '삐' 소리에 시작하고 '삐삐' 소리에 끝납니다.\n"
             "눈을 감는 단계는 소리로 끝을 알려 드립니다 (스피커를 켜 주세요).\n\n"
             "영상은 저장하지 않고, 눈꺼풀·고개 각도 숫자만 기록합니다.\n"

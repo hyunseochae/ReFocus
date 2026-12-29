@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from refocus import config
-from refocus.detection import Baseline, Calibrator, Detector, Frame, eye_aspect_ratio
+from refocus.detection import EYE_NARROW, EYE_SHUT, EYE_USUAL, EYE_WIDE, Baseline, Calibrator, Detector, Frame, eye_aspect_ratio
 
 BASE = Baseline(ear_open=0.30, pitch_deg=0.0, yaw_deg=0.0)
 OPEN, CLOSED = 0.30, 0.06
@@ -576,3 +576,145 @@ def test_closed_looking_lids_are_not_reported_where_judgement_is_held():
     assert out.lids is None and out.hold == "typing"
     out = typing.feed(Frame(t_ms=240, valid=True, ear=OPEN, pitch_deg=0.0, yaw_deg=0.0, input_idle_ms=500))
     assert out.lids == "open"
+
+
+# ----------------------------------------------------------------------------- each eye by itself (DEC-049)
+USUAL = 0.24  # how open the eyes are in these tests once the session has seen them: r = 0.8
+BOTH_USUAL, BOTH_SHUT = (EYE_USUAL, EYE_USUAL), (EYE_SHUT, EYE_SHUT)
+
+
+def two_eyes(t: int, left: float, right: float, pitch: float = 0.0, yaw: float = 0.0) -> Frame:
+    return Frame(t_ms=t, valid=True, ear=(left + right) / 2, ear_left=left, ear_right=right, pitch_deg=pitch, yaw_deg=yaw)
+
+
+def wink(t: int, left: float, right: float, pitch: float = 0.0, yaw: float = 0.0) -> Frame:
+    """What the camera module hands over when one eye reads far smaller than the other."""
+    return Frame(t_ms=t, valid=False, invalid_reason="occluded", ear_left=left, ear_right=right, pitch_deg=pitch, yaw_deg=yaw)
+
+
+class Eyes:
+    """A detector that has watched usual open eyes for three seconds, fed at 15 fps."""
+
+    def __init__(self, sensitivity: str = "standard", warm: bool = True) -> None:
+        self.d = Detector(BASE, sensitivity)
+        self.t = 0
+        if warm:
+            self.see(3000, USUAL, USUAL)
+
+    def see(self, ms: int, left: float, right: float, make=two_eyes, **kw):
+        out = None
+        for _ in range(max(1, ms // 67)):
+            self.t += 67
+            out = self.d.feed(make(self.t, left, right, **kw))
+        return out
+
+
+def test_each_eye_is_reported_by_itself():
+    e = Eyes()
+    assert e.see(200, USUAL, USUAL).eyes == BOTH_USUAL
+    # Both shut: the frame the closure timer counts, and both eyes of the display.
+    out = e.see(67, 0.02, 0.02)
+    assert out.lids == "closed" and out.eyes == BOTH_SHUT
+    # The left lid alone below the threshold while the mean is still above it.
+    out = e.see(67, 0.08, 0.16)
+    assert out.lids == "open" and out.eyes == (EYE_SHUT, EYE_USUAL)  # shut at once; the other eye's step takes two frames
+    assert e.see(134, 0.08, 0.16).eyes == (EYE_SHUT, EYE_NARROW)
+
+
+def test_shutting_is_immediate_and_one_noisy_frame_does_not_change_an_open_step():
+    e = Eyes()
+    assert e.see(67, USUAL, 0.31).eyes == BOTH_USUAL  # one frame that reads wide on the right
+    assert e.see(67, USUAL, USUAL).eyes == BOTH_USUAL
+    assert e.see(67, 0.02, 0.02).eyes == BOTH_SHUT  # the first shut frame, not the third
+    assert e.see(67, USUAL, USUAL).eyes == BOTH_USUAL  # and open again at once
+
+
+def test_wide_and_narrowed_are_measured_against_the_usual_opening_of_this_session():
+    e = Eyes()
+    assert e.see(300, USUAL * 1.25, USUAL * 1.25).eyes == (EYE_WIDE, EYE_WIDE)
+    assert e.see(300, USUAL, USUAL).eyes == BOTH_USUAL
+    assert e.see(300, USUAL * 0.6, USUAL * 0.6).eyes == (EYE_NARROW, EYE_NARROW)  # r = 0.48: not shut
+    assert e.see(300, USUAL * 1.25, USUAL).eyes == (EYE_WIDE, EYE_USUAL)  # one eye alone
+    # The same reading is "as usual" for someone whose eyes are usually that open.
+    other = Eyes(warm=False)
+    other.see(3000, USUAL * 1.25, USUAL * 1.25)
+    assert other.see(300, USUAL * 1.25, USUAL * 1.25).eyes == BOTH_USUAL
+
+
+def test_the_open_steps_do_not_flicker_at_their_limits():
+    e = Eyes()
+    assert e.see(300, USUAL * 1.21, USUAL).eyes == (EYE_WIDE, EYE_USUAL)
+    assert e.see(300, USUAL * 1.15, USUAL).eyes == (EYE_WIDE, EYE_USUAL)  # still above 1.12
+    assert e.see(300, USUAL * 1.10, USUAL).eyes == BOTH_USUAL
+    assert e.see(300, USUAL * 1.15, USUAL).eyes == BOTH_USUAL  # and not wide again below 1.20
+    assert e.see(300, USUAL, USUAL * 0.69).eyes == (EYE_USUAL, EYE_NARROW)
+    assert e.see(300, USUAL, USUAL * 0.75).eyes == (EYE_USUAL, EYE_NARROW)  # still below 0.78
+    assert e.see(300, USUAL, USUAL * 0.80).eyes == BOTH_USUAL
+
+
+def test_nothing_is_called_wide_or_narrowed_before_the_session_has_seen_the_eyes():
+    e = Eyes(warm=False)
+    assert e.see(67, 0.40, 0.40).eyes == BOTH_USUAL  # far above the calibrated 0.30, but no comparison yet
+    assert e.see(67, 0.14, 0.14).eyes == BOTH_USUAL
+    assert e.see(67, 0.02, 0.02).eyes == BOTH_SHUT  # shut needs no comparison
+
+
+def test_a_wink_is_drawn_although_the_judgement_does_not_count_the_frame():
+    e = Eyes()
+    out = e.see(67, 0.03, 0.26, make=wink)
+    assert out.eyes == (EYE_SHUT, EYE_USUAL) and out.lids is None
+    out = e.see(67, 0.26, 0.03, make=wink)
+    assert out.eyes == (EYE_USUAL, EYE_SHUT)
+    # Held for three seconds it is still no closure: nothing is suspected or confirmed.
+    for _ in range(45):
+        out = e.see(67, 0.03, 0.26, make=wink)
+        assert out.level == "normal" and out.confirmed is None and not out.drowsy_evidence
+    assert out.eyes == (EYE_SHUT, EYE_USUAL)
+
+
+def test_one_small_eye_is_not_a_wink_when_the_face_is_turned_or_the_head_is_down():
+    e = Eyes()
+    assert e.see(67, 0.03, 0.26, make=wink, yaw=config.WINK_MAX_YAW_DEG).eyes == (EYE_SHUT, EYE_USUAL)
+    assert e.see(67, 0.03, 0.26, make=wink, yaw=config.WINK_MAX_YAW_DEG + 1).eyes is None  # the far eye only looks smaller
+    assert e.see(67, 0.03, 0.26, make=wink, yaw=-(config.WINK_MAX_YAW_DEG + 1)).eyes is None
+    assert e.see(67, 0.03, 0.26, make=wink, pitch=config.HEAD_LOW_DEG).eyes is None  # lids hidden from the camera
+    assert e.d.feed(Frame.invalid(e.t + 67, "occluded")).eyes is None  # a source that gives no readings per eye
+
+
+def test_the_eyes_are_unknown_whenever_the_lids_are():
+    e = Eyes()
+    assert e.d.feed(Frame.invalid(e.t + 67)).eyes is None  # no face
+    assert e.d.feed(Frame.invalid(e.t + 134, "turned")).eyes is None
+    assert e.d.tick(e.t + 2000).eyes is None  # no frame at all
+    tl = Timeline()
+    tl.run(3000)
+    assert tl.run(300, **KEYBOARD).eyes is None  # head down, closed-looking: judgement held, nothing drawn
+
+
+def test_frames_with_the_head_down_do_not_teach_what_usual_is():
+    e = Eyes()
+    # Reading at the desk with the eyes open: they read smaller for as long as it lasts.
+    e.see(20_000, USUAL * 0.6, USUAL * 0.6, pitch=16.8)
+    # Had that been learned, the same reading with the head up would now be "as usual".
+    assert e.see(300, USUAL * 0.6, USUAL * 0.6).eyes == (EYE_NARROW, EYE_NARROW)
+
+
+def test_a_frame_without_readings_per_eye_has_two_equal_eyes():
+    d = Detector(BASE)
+    assert d.feed(frame(100)).eyes == BOTH_USUAL
+    assert d.feed(frame(170, CLOSED)).eyes == BOTH_SHUT
+
+
+def test_the_eye_steps_change_nothing_that_is_judged():
+    """The same lecture seen with and without readings per eye gives the same judgement."""
+    plain, split = Detector(BASE), Detector(BASE)
+    t, seen = 0, []
+    script = [(3000, OPEN), (2100, CLOSED), (1000, OPEN)]
+    for ms, ear in script:
+        for _ in range(ms // 50):
+            t += 50
+            a = plain.feed(frame(t, ear))
+            b = split.feed(two_eyes(t, ear * 1.1, ear * 0.9))  # the same mean, unequal eyes
+            assert (a.level, a.confirmed, a.lids, a.hold, a.r) == (b.level, b.confirmed, b.lids, b.hold, pytest.approx(b.r))
+            seen.append(a.confirmed)
+    assert "eye_closure" in seen

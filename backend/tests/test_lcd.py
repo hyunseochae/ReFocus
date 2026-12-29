@@ -15,7 +15,8 @@ from refocus.errors import ApiError
 from refocus.lcd import LcdLink, NullLcd
 from refocus.orchestrator import Orchestrator
 
-ID = b"REFOCUS-LCD 3 state=0 lids=a flip=0 up=1234\r\n"
+ID = b"REFOCUS-LCD 3 state=0 lids=a flip=0 up=1234\r\n"  # firmware from before each eye had its own step
+ID_V4 = b"REFOCUS-LCD 4 state=0 lids=a flip=0 up=1234\r\n"
 ID_V2 = b"REFOCUS-LCD 2 state=0 flip=0 up=1234\r\n"  # firmware from before the followed lids
 ID_V1 = b"REFOCUS-LCD 1 state=0 up=1234\r\n"  # firmware from before the orientation bytes
 
@@ -59,8 +60,8 @@ class FakePort:
 
     @property
     def faces(self) -> bytes:
-        """Every face byte ('0' / 'o' / 'c' / '1') that reached the board, in order."""
-        return bytes(b for b in self.written if b in b"0oc1")
+        """Every face byte ('0' / 'o' / 'c' / '1' / 'A'..'P') that reached the board, in order."""
+        return bytes(b for b in self.written if b in b"0oc1ABCDEFGHIJKLMNOP")
 
     @property
     def flips(self) -> bytes:
@@ -105,6 +106,13 @@ class Bench:
 def bench() -> Bench:
     b = Bench()
     b.plugged["COM3"] = ID
+    return b
+
+
+@pytest.fixture
+def bench4() -> Bench:
+    b = Bench()
+    b.plugged["COM3"] = ID_V4
     return b
 
 
@@ -267,9 +275,12 @@ def test_without_pyserial_the_backend_runs_and_the_log_says_why(monkeypatch, cap
     assert said == ["lcd pyserial is not installed, the display is not looked for"]  # once, not per retry
 
 
-def test_the_protocol_is_seven_single_bytes():
+def test_every_message_is_a_single_byte():
     assert (lcd.NORMAL, lcd.ALERT, lcd.HELLO, lcd.UPRIGHT, lcd.FLIPPED) == (b"0", b"1", b"?", b"n", b"f")
     assert (lcd.LIDS_OPEN, lcd.LIDS_CLOSED) == (b"o", b"c")
+    eyes = [lcd.eyes_byte(left, right) for left in range(4) for right in range(4)]
+    assert b"".join(eyes) == b"ABCDEFGHIJKLMNOP"  # sixteen faces, two bits for each eye, nothing else
+    assert not set(b"".join(eyes)) & set(b"01oc?nf")
 
 
 # ----------------------------------------------------------------------------- followed lids (DEC-047)
@@ -334,6 +345,104 @@ def test_the_version_is_read_from_the_name_line():
     assert LcdLink._ask_name(FakePort("COM3", None)) == 0
 
 
+# ----------------------------------------------------------------------------- each eye by itself (DEC-049)
+SHUT, NARROW, USUAL, WIDE = 0, 1, 2, 3
+
+
+def test_the_byte_for_the_eyes_names_the_left_eye_first():
+    assert lcd.eyes_byte(SHUT, SHUT) == b"A" and lcd.eyes_byte(USUAL, USUAL) == b"K" and lcd.eyes_byte(WIDE, WIDE) == b"P"
+    assert lcd.eyes_byte(SHUT, USUAL) == b"C"  # the left eye of the screen shut: the user's own left, as in a mirror
+    assert lcd.eyes_byte(USUAL, SHUT) == b"I"
+    for bad in ((4, 0), (0, 4), (-1, 2)):
+        with pytest.raises(ValueError):
+            lcd.eyes_byte(*bad)
+
+
+def watch(link, eyes, lids="same") -> None:
+    """One camera frame as the orchestrator reports it: the lids for the judgement, and the eyes."""
+    if lids == "same":
+        lids = None if eyes is None else eyes == (SHUT, SHUT)
+    link.set_lids(lids)
+    link.set_eyes(eyes)
+
+
+def test_the_face_follows_each_eye_one_byte_per_change(bench4):
+    bench4.pass_after()
+    assert bench4.port.faces == b"0"
+    for eyes in ((USUAL, USUAL), (USUAL, USUAL), (SHUT, SHUT), (USUAL, USUAL), (WIDE, WIDE), (WIDE, USUAL), (NARROW, NARROW)):
+        watch(bench4.link, eyes)
+        bench4.pass_after(0.067)
+    assert bench4.port.faces == b"0KAKPOF"
+    watch(bench4.link, None)  # face lost, session paused
+    bench4.pass_after(0.067)
+    assert bench4.port.faces == b"0KAKPOF0"
+
+
+def test_a_wink_is_shown_although_the_lids_were_not_judged(bench4):
+    bench4.pass_after()
+    watch(bench4.link, (USUAL, USUAL))
+    bench4.pass_after(0.067)
+    watch(bench4.link, (SHUT, USUAL), lids=None)  # one eye hidden: no frame for the judgement, a wink for the display
+    bench4.pass_after(0.067)
+    watch(bench4.link, (USUAL, USUAL))
+    bench4.pass_after(0.067)
+    assert bench4.port.faces == b"0KCK"
+
+
+def test_an_open_event_outranks_the_eyes_too(bench4):
+    bench4.pass_after()
+    watch(bench4.link, (SHUT, SHUT))
+    bench4.pass_after(0.05)
+    bench4.link.set_alert(True)
+    bench4.pass_after(0.05)
+    watch(bench4.link, (WIDE, WIDE))
+    bench4.pass_after(0.05)
+    assert bench4.port.faces == b"0A1"
+    bench4.link.set_alert(False)
+    bench4.pass_after(0.05)
+    assert bench4.port.faces == b"0A1P"
+
+
+def test_the_eyes_are_repeated_like_any_other_face(bench4):
+    bench4.pass_after()
+    watch(bench4.link, (WIDE, USUAL))
+    bench4.pass_after(0.1)
+    bench4.pass_after(config.LCD_KEEPALIVE_S)
+    assert bench4.port.faces == b"0OO"
+
+
+def test_firmware_that_draws_both_lids_only_gets_open_or_closed(bench):
+    bench.pass_after()
+    for eyes, lids in (((WIDE, USUAL), False), ((SHUT, USUAL), None), ((SHUT, SHUT), True), ((NARROW, NARROW), False)):
+        watch(bench.link, eyes, lids=lids)
+        bench.pass_after(0.067)
+    # Wide and narrowed are "open" to it, and a wink is not shown at all: it blinks by itself meanwhile.
+    assert bench.port.faces == b"0o0co"
+
+
+@pytest.mark.parametrize("old", [ID_V2, ID_V1])
+def test_firmware_that_cannot_follow_lids_is_never_sent_the_eyes_either(old):
+    b = Bench()
+    b.plugged["COM3"] = old
+    watch(b.link, (SHUT, USUAL), lids=None)
+    b.pass_after()
+    watch(b.link, (WIDE, WIDE))
+    b.pass_after(0.1)
+    assert b.link.connected and b.port.faces == b"0"
+
+
+def test_a_replugged_board_with_other_firmware_is_spoken_to_in_its_own_protocol(bench4):
+    watch(bench4.link, (WIDE, USUAL))
+    bench4.pass_after()
+    assert bench4.port.faces == b"O"
+    first = bench4.port
+    first.broken = True
+    bench4.plugged["COM3"] = ID  # the same port now answers as protocol 3
+    bench4.pass_after(config.LCD_KEEPALIVE_S)
+    bench4.pass_after(config.LCD_RESCAN_S)
+    assert bench4.link.connected and bench4.port is not first and bench4.port.faces == b"o"
+
+
 # ----------------------------------------------------------------------------- orientation
 def test_the_orientation_goes_out_on_connection_and_once_per_change(bench):
     bench.link.set_flip(True)  # set before any display is there
@@ -395,6 +504,8 @@ class RecordingLcd(NullLcd):
         self.flips: list[bool] = []
         self.lids: list[bool | None] = []  # changes only; a repeat of the same value is not recorded
         self.lid_calls = 0
+        self.eyes: list[tuple[int, int] | None] = []  # changes only, like the lids
+        self.eye_calls = 0
         self.closed = 0
 
     def set_alert(self, on: bool) -> None:
@@ -404,6 +515,11 @@ class RecordingLcd(NullLcd):
         self.lid_calls += 1
         if not self.lids or self.lids[-1] != closed:
             self.lids.append(closed)
+
+    def set_eyes(self, steps: tuple[int, int] | None) -> None:
+        self.eye_calls += 1
+        if not self.eyes or self.eyes[-1] != steps:
+            self.eyes.append(steps)
 
     def set_flip(self, on: bool) -> None:
         self.flips.append(on)
@@ -624,3 +740,72 @@ def test_looking_down_at_the_desk_does_not_close_the_displays_eyes(rig, shown):
     assert True not in shown.lids and shown.lids[-1] is None
     rig.run(500)
     assert shown.lids[-1] is False
+
+
+# ----------------------------------------------------------------------------- each eye from a session (DEC-049)
+def see(rig, frame_of, ms: int = 50) -> None:
+    """One camera frame that the rig's own helpers cannot make."""
+    rig.clock.advance(ms)
+    rig.orch.on_frame(frame_of(rig.clock.now_ms()))
+    rig.orch.tick()
+
+
+def test_the_display_is_told_the_eyes_of_every_frame_of_a_session(rig, shown):
+    rig.start()
+    rig.run(1_000)
+    assert shown.eyes == [(USUAL, USUAL)]
+    rig.close_eyes(150)
+    rig.run(500)
+    assert shown.eyes == [(USUAL, USUAL), (SHUT, SHUT), (USUAL, USUAL)]
+    assert shown.eye_calls == shown.lid_calls == (1_000 + 150 + 500) // 50  # once per frame, with the lids
+
+
+def test_a_wink_reaches_the_display_and_nothing_else(rig, shown):
+    from refocus.detection import Frame
+
+    rig.start()
+    rig.run(3_000)
+    for _ in range(40):  # two seconds of one eye shut
+        see(rig, lambda t: Frame(t_ms=t, valid=False, invalid_reason="occluded", ear_left=0.03, ear_right=0.30, pitch_deg=0.0, yaw_deg=0.0))
+    assert shown.eyes[-1] == (SHUT, USUAL) and shown.lids[-1] is None
+    assert rig.events() == [] and shown.calls == [] and rig.phase == "MONITORING"  # a wink is no sign of drowsiness
+    rig.run(200)
+    assert shown.eyes[-1] == (USUAL, USUAL)
+
+
+def test_one_eye_wide_reaches_the_display(rig, shown):
+    from refocus.detection import Frame
+
+    rig.start()
+    rig.run(3_000)  # the session learns how open these eyes usually are
+    for _ in range(6):
+        see(rig, lambda t: Frame(t_ms=t, valid=True, ear=0.34, ear_left=0.38, ear_right=0.30, pitch_deg=0.0, yaw_deg=0.0))
+    assert shown.eyes[-1] == (WIDE, USUAL)
+
+
+@pytest.mark.parametrize("action", ["pause", "stop"])
+def test_pausing_or_stopping_hands_the_eyes_back(rig, shown, action):
+    rig.start()
+    rig.run(1_000)
+    rig.orch.session_action(None, action)
+    assert shown.eyes[-1] is None
+    calls = shown.eye_calls
+    rig.run(1_000)
+    assert shown.eye_calls == calls
+
+
+def test_a_stalled_camera_stops_the_eyes_instead_of_freezing_them(rig, shown):
+    rig.start()
+    rig.run(1_000)
+    rig.close_eyes(200)
+    assert shown.eyes[-1] == (SHUT, SHUT)
+    rig.run(config.MAX_FRAME_GAP_MS + 100, frames=False)
+    assert shown.eyes[-1] is None
+
+
+def test_a_dry_run_in_the_check_window_does_not_move_the_eyes(rig, shown):
+    rig.orch.check_start()
+    rig.run(1_000)
+    rig.close_eyes(500)
+    rig.orch.check_stop()
+    assert shown.eye_calls == 0

@@ -2,6 +2,7 @@
 and no other program holding its port (close the ReFocus app and any serial monitor first).
 
   python scripts/check_lcd.py [alert_seconds] [--flip | --upright]
+  python scripts/check_lcd.py --eyes [seconds_each]
 
 Lists the candidate ports, asks each one who it is, then shows the alert face for a few
 seconds and returns to the calm face, through the same class the backend uses. It prints
@@ -12,6 +13,10 @@ to look at: this script cannot see it and its output is not evidence of the pict
 right), --upright the usual way. The board remembers the last one it was told. Without
 either, the orientation it has is left alone. The app sends its own setting
 (Settings > 표정 LCD) every time it connects, so that is what lasts.
+
+--eyes shows, instead of the alert face, each way the two eyes can be drawn on their own
+(DEC-049): as usual, both shut, the left eye shut, the right eye shut, wide, narrowed, one
+eye wide. "Left" is the left of the screen as you look at it. No camera is used.
 """
 from __future__ import annotations
 
@@ -23,7 +28,19 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from refocus import config  # noqa: E402
-from refocus.lcd import HELLO, LcdLink, find_ports, open_port  # noqa: E402
+from refocus.detection import EYE_NARROW, EYE_SHUT, EYE_USUAL, EYE_WIDE  # noqa: E402
+from refocus.lcd import EYES_SINCE_VERSION, HELLO, LcdLink, find_ports, open_port  # noqa: E402
+
+EYE_SHOW = [
+    ("both as usual", (EYE_USUAL, EYE_USUAL)),
+    ("both shut", (EYE_SHUT, EYE_SHUT)),
+    ("left eye shut (a wink)", (EYE_SHUT, EYE_USUAL)),
+    ("right eye shut (a wink)", (EYE_USUAL, EYE_SHUT)),
+    ("both wide", (EYE_WIDE, EYE_WIDE)),
+    ("both narrowed", (EYE_NARROW, EYE_NARROW)),
+    ("left wide, right as usual", (EYE_WIDE, EYE_USUAL)),
+    ("left narrowed, right wide", (EYE_NARROW, EYE_WIDE)),
+]
 
 
 def ask(port) -> str:
@@ -48,7 +65,8 @@ def peek(device: str) -> str:
 
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    seconds = float(args[0]) if args else 4.0
+    eyes_only = "--eyes" in sys.argv
+    seconds = float(args[0]) if args else (3.0 if eyes_only else 4.0)
     orientation = True if "--flip" in sys.argv else False if "--upright" in sys.argv else None
     try:
         import serial  # noqa: F401
@@ -72,6 +90,30 @@ def main() -> int:
         return 1
     port, device = link._port, link._device  # the script looks inside on purpose, to query the board
     print(f"{device}: {ask(port)}   (orientation: {'flipped' if orientation else 'upright'})")
+
+    if eyes_only:
+        if link._version < EYES_SINCE_VERSION:
+            print(f"this firmware speaks protocol {link._version}: it cannot draw each eye by itself. Flash firmware/ first.")
+            link.close()
+            return 1
+        for name, steps in EYE_SHOW:
+            link.set_lids(steps == (EYE_SHUT, EYE_SHUT))
+            link.set_eyes(steps)
+            link.step()
+            time.sleep(0.2)
+            print(f"{name:28s} -> {ask(port)}")
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                link.step()
+                time.sleep(config.LCD_POLL_S)
+        link.set_lids(None)
+        link.set_eyes(None)
+        link.step()
+        time.sleep(0.2)
+        print(f"{'handed back':28s} -> {ask(port)}   (the screen should show calm eyes that blink by themselves)")
+        link.close()
+        print("port released.")
+        return 0
 
     link.set_alert(True)
     link.step()

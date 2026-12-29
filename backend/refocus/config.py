@@ -88,6 +88,22 @@ LCD_POLL_S = 0.5
 # 10 s (HOST_TIMEOUT_MS in firmware/src/main.cpp), so a dead backend cannot leave it on.
 LCD_KEEPALIVE_S = 2.0
 
+# The LCD's two eyes follow the user's two eyes separately, in four steps each: shut,
+# narrowed, as usual, wide (DEC-049). Display only — none of this takes part in the
+# drowsiness judgement. An eye counts as shut below the same threshold the judgement uses;
+# how far an open eye is open is compared with how open that eye has usually been in this
+# session. The step limits below were chosen without a real-face measurement
+# (`scripts/diagnose_eyes.py --eyes` takes one).
+EYE_REF_WINDOW_MS = 60_000  # "usually" = the median over this long
+EYE_REF_SAMPLE_MS = 200
+EYE_REF_MIN_SAMPLES = 10  # until then an open eye is drawn as usual, never narrowed or wide
+EYE_NARROW_BELOW = 0.70  # x the eye's usual opening: drawn narrowed below this ...
+EYE_NARROW_UNTIL = 0.78  # ... until it is back above this
+EYE_WIDE_FROM = 1.20  # drawn wide from this ...
+EYE_WIDE_UNTIL = 1.12  # ... until it is back below this
+EYE_SMOOTH_FRAMES = 3  # the open steps use the median of this many frames; shutting is immediate
+WINK_MAX_YAW_DEG = 20.0  # one eye shut is drawn as a wink only with the face toward the camera
+
 # --- Audio (FR-09, FR-22..FR-24 as changed by DECISION DEC-048) ---------------------------
 # A session with recording permission is recorded whole, to one file. The 5 / 10 / 15 minute
 # RAM ring of v1.1 and its setting are gone.

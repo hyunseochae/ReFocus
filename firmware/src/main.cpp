@@ -2,26 +2,31 @@
 //
 // The PC sends single bytes over USB serial (115200 baud, though USB ignores the rate):
 //   '0'  normal  — calm sky-blue eyes that blink by themselves every few seconds
-//   'o'  normal, following the user: eyes open, no blinking of their own
-//   'c'  normal, following the user: eyes closed for as long as the user's are (DEC-047)
+//   'A'..'P'  normal, following the user, each eye by itself (DEC-049). The byte is
+//        'A' + 4 * left + right, where left / right are the eyes as drawn on the screen and
+//        each is a step: 0 shut, 1 narrowed, 2 as usual, 3 wide. No blinking of their own.
+//   'o'  the same as both eyes "as usual"   (what protocol 3 hosts send, DEC-047)
+//   'c'  the same as both eyes shut
 //   '1'  alert   — red angry eyes, shaking, with a flashing frame
 //   'n'  upright — the picture reads correctly with the USB connector on the left
 //   'f'  flipped — turned 180 degrees, for a board mounted with the connector on the right
 //   '?'  who are you — answers one line:
-//          REFOCUS-LCD 3 state=<0|1> lids=<a|o|c> flip=<0|1> up=<ms since boot>
-//        (lids: a = blinking by itself, o / c = following the host)
+//          REFOCUS-LCD 4 state=<0|1> lids=<a|LR> flip=<0|1> up=<ms since boot>
+//        (lids: a = blinking by itself; LR = following the host, two digits, the step of
+//         the left and of the right eye)
 // Every other byte is ignored, so a serial monitor that adds CR/LF is fine.
 //
-// A camera sees a blink for only a frame or two, so 'c' may be followed by 'o' almost at
-// once. The eyes shut immediately, stay shut for at least MIN_CLOSED_MS so the blink can be
-// seen at all, and then open over LID_OPEN_MS.
+// A camera sees a blink for only a frame or two, so a shut eye may be told to open almost
+// at once. An eye shuts immediately, stays shut for at least MIN_CLOSED_MS so the blink can
+// be seen at all, and then moves to its next step over LID_OPEN_MS, as it does between any
+// two open steps.
 //
 // The orientation is the one thing the board remembers: it is kept in flash (NVS) and
 // written only when it changes, so the picture is the right way up from power-on, before
 // any PC has spoken.
 //
 // Fail-safe: once a host has identified this board with '?', it is expected to repeat the
-// current state every couple of seconds. If an alert or a followed face ('o' / 'c') is
+// current state every couple of seconds. If an alert or a followed face is
 // showing and nothing arrives for HOST_TIMEOUT_MS, the face returns to '0' — a crashed app
 // must not leave the red face on or the eyes shut. Bytes typed by hand in a serial monitor
 // (no '?') are held without a time limit.
@@ -55,7 +60,8 @@ static const int8_t PIN_LCD_RST = 39;
 
 // ---- protocol -----------------------------------------------------------------------------
 // 2: orientation ('n' / 'f') and flip= in the answer. 3: followed lids ('o' / 'c') and lids=.
-static const char ID_LINE[] = "REFOCUS-LCD 3";
+// 4: each eye by itself in four steps ('A'..'P'); lids= reports the two steps.
+static const char ID_LINE[] = "REFOCUS-LCD 4";
 static const char PREFS_SPACE[] = "refocus";
 static const char PREFS_FLIP[] = "flip";
 static const uint32_t HOST_TIMEOUT_MS = 10000;
@@ -78,6 +84,9 @@ static const uint32_t FRAME_MS = 33;
 static const uint32_t BLINK_MS = 190;
 static const uint32_t MIN_CLOSED_MS = 120;  // a followed blink is shown at least this long
 static const uint32_t LID_OPEN_MS = 100;    // followed lids open over this long; they shut at once
+// How open an eye is drawn at each step, as a share of EYE_H: shut, narrowed, as usual, wide.
+static const float STEP_OPEN[4] = {0.0f, 0.55f, 1.0f, 1.28f};
+static const float WIDE_GROW = 0.3f;  // a wide eye also grows sideways by this share of its extra height
 static const uint32_t SHAKE_ON_MS = 700;   // shake in bursts, not continuously
 static const uint32_t SHAKE_PERIOD_MS = 1100;
 static const uint32_t FLASH_MS = 350;
@@ -87,8 +96,14 @@ static const int16_t FRAME_THICKNESS = 6;
 static const int16_t CORNER_RADIUS = LCD_CORNER_RADIUS;
 
 enum FaceState : uint8_t { FACE_NORMAL = 0, FACE_ALERT = 1 };
-// Who moves the lids of the normal face: the board itself, or the host ('o' / 'c').
-enum Lids : uint8_t { LIDS_AUTO = 0, LIDS_OPEN = 1, LIDS_CLOSED = 2 };
+enum EyeStep : uint8_t { STEP_SHUT = 0, STEP_NARROW = 1, STEP_USUAL = 2, STEP_WIDE = 3 };
+// One eye of the normal face while the host moves it.
+struct Lid {
+  uint8_t step;       // what the host last asked for
+  float now;          // as drawn: 0 shut .. 1 as usual .. above 1 wide
+  bool holdShut;      // it shut and its minimum showing time is not over
+  uint32_t shutAtMs;
+};
 
 static Adafruit_ST7789 tft(&SPI, PIN_LCD_CS, PIN_LCD_DC, PIN_LCD_RST);
 static GFXcanvas16 *canvas = nullptr;
@@ -110,10 +125,9 @@ static uint32_t nextBlinkMs = 0;
 static float gazeX = 0, gazeY = 0, gazeToX = 0, gazeToY = 0;
 static uint32_t nextGazeMs = 0;
 
-static Lids lids = LIDS_AUTO;
-static float lidNow = 1.0f;       // followed lids as drawn: 1 open .. 0 shut
-static bool holdClosed = false;   // a 'c' was seen and its minimum showing time is not over
-static uint32_t closedAtMs = 0;
+// Who moves the lids of the normal face: the board itself (false), or the host.
+static bool following = false;
+static Lid lid[2] = {{STEP_USUAL, 1.0f, false, 0}, {STEP_USUAL, 1.0f, false, 0}};  // left, right on the screen
 static uint32_t lidStepMs = 0;
 
 static void setFace(FaceState next, uint32_t now) {
@@ -125,26 +139,32 @@ static void setFace(FaceState next, uint32_t now) {
   gazeX = gazeY = gazeToX = gazeToY = 0;
   nextGazeMs = now + 3000;
   // The alert face has its own eyes: whatever the lids were doing ends here.
-  lids = LIDS_AUTO;
-  lidNow = 1.0f;
-  holdClosed = false;
+  following = false;
+  for (Lid &l : lid) l = {STEP_USUAL, 1.0f, false, 0};
   dirty = true;
 }
 
-static void setLids(Lids next, uint32_t now) {
-  if (next == lids) return;
-  if (next == LIDS_CLOSED) {
-    // A real lid shuts faster than this display draws one frame: no tween on the way down.
-    closedAtMs = now;
-    holdClosed = true;
-    lidNow = 0.0f;
-    blinking = false;  // the board's own blink gives way
-    dirty = true;
-  } else if (lids == LIDS_AUTO || next == LIDS_AUTO) {
-    // Taking over or handing back with the eyes open: no blink of the board's own right away.
+// follow = false hands the lids back to the board; the two steps are then not looked at.
+static void setEyes(bool follow, uint8_t left, uint8_t right, uint32_t now) {
+  if (follow != following) {
+    // Taking over or handing back: no blink of the board's own right away.
     nextBlinkMs = now + (uint32_t)random(2500, 5500);
+    following = follow;
   }
-  lids = next;
+  const uint8_t want[2] = {left, right};
+  for (int i = 0; i < 2; i++) {
+    const uint8_t next = follow ? want[i] : (uint8_t)STEP_USUAL;
+    if (next == lid[i].step) continue;
+    if (next == STEP_SHUT) {
+      // A real lid shuts faster than this display draws one frame: no tween on the way down.
+      lid[i].shutAtMs = now;
+      lid[i].holdShut = true;
+      lid[i].now = 0.0f;
+      blinking = false;  // the board's own blink gives way
+    }
+    lid[i].step = next;
+    dirty = true;
+  }
 }
 
 // The panel's two landscape rotations are two apart: 1 <-> 3 (or 0 <-> 2 for a portrait build).
@@ -166,15 +186,20 @@ static void pollHost(uint32_t now) {
     if (c == '0') {
       lastHostMs = now;
       setFace(FACE_NORMAL, now);
-      setLids(LIDS_AUTO, now);
+      setEyes(false, STEP_USUAL, STEP_USUAL, now);
+    } else if (c >= 'A' && c <= 'P') {
+      lastHostMs = now;
+      setFace(FACE_NORMAL, now);
+      const uint8_t code = (uint8_t)(c - 'A');
+      setEyes(true, code >> 2, code & 3, now);
     } else if (c == 'o') {
       lastHostMs = now;
       setFace(FACE_NORMAL, now);
-      setLids(LIDS_OPEN, now);
+      setEyes(true, STEP_USUAL, STEP_USUAL, now);
     } else if (c == 'c') {
       lastHostMs = now;
       setFace(FACE_NORMAL, now);
-      setLids(LIDS_CLOSED, now);
+      setEyes(true, STEP_SHUT, STEP_SHUT, now);
     } else if (c == '1') {
       lastHostMs = now;
       setFace(FACE_ALERT, now);
@@ -187,14 +212,19 @@ static void pollHost(uint32_t now) {
     } else if (c == '?') {
       lastHostMs = now;
       hostManaged = true;
-      Serial.printf("%s state=%u lids=%c flip=%u up=%lu\n", ID_LINE, (unsigned)face, "aoc"[lids], (unsigned)flipped,
+      char lids[3] = {'a', 0, 0};
+      if (following) {
+        lids[0] = (char)('0' + lid[0].step);
+        lids[1] = (char)('0' + lid[1].step);
+      }
+      Serial.printf("%s state=%u lids=%s flip=%u up=%lu\n", ID_LINE, (unsigned)face, lids, (unsigned)flipped,
                     (unsigned long)now);
     }
   }
-  if (hostManaged && (face == FACE_ALERT || lids != LIDS_AUTO) && now - lastHostMs > HOST_TIMEOUT_MS) {
+  if (hostManaged && (face == FACE_ALERT || following) && now - lastHostMs > HOST_TIMEOUT_MS) {
     hostManaged = false;
     setFace(FACE_NORMAL, now);
-    setLids(LIDS_AUTO, now);
+    setEyes(false, STEP_USUAL, STEP_USUAL, now);
   }
 }
 
@@ -212,27 +242,34 @@ static bool animate(uint32_t now) {
 
   bool moving = false;
 
-  // Lids that follow the host: shut at once, shown shut for a minimum time, then opened.
-  if (holdClosed && lids != LIDS_CLOSED && now - closedAtMs >= MIN_CLOSED_MS) holdClosed = false;
-  const bool shut = (lids == LIDS_CLOSED) || holdClosed;
-  if (shut) {
-    if (lidNow != 0.0f) {
-      lidNow = 0.0f;
-      dirty = true;
+  // Each lid: shut at once, shown shut for a minimum time, then moved toward its step.
+  const float moved = (float)(now - lidStepMs) / (float)LID_OPEN_MS;
+  bool atRest = true;  // both eyes drawn as usual
+  for (Lid &l : lid) {
+    if (l.holdShut && l.step != STEP_SHUT && now - l.shutAtMs >= MIN_CLOSED_MS) l.holdShut = false;
+    const bool shut = (l.step == STEP_SHUT) || l.holdShut;
+    const float target = shut ? 0.0f : STEP_OPEN[l.step];
+    if (shut) {
+      if (l.now != 0.0f) {
+        l.now = 0.0f;
+        dirty = true;
+      }
+    } else if (l.now != target) {
+      const bool up = l.now < target;
+      l.now += up ? moved : -moved;
+      if (up ? (l.now >= target) : (l.now <= target)) {
+        l.now = target;
+        dirty = true;  // one last frame with the eye at its step
+      } else {
+        moving = true;
+      }
     }
-  } else if (lidNow < 1.0f) {
-    lidNow += (float)(now - lidStepMs) / (float)LID_OPEN_MS;
-    if (lidNow >= 1.0f) {
-      lidNow = 1.0f;
-      dirty = true;  // one last frame with the eyes fully open
-    } else {
-      moving = true;
-    }
+    if (shut || l.now != 1.0f) atRest = false;
   }
   lidStepMs = now;
 
   // The board's own blink: only while nobody else is moving the lids.
-  const bool own = (lids == LIDS_AUTO) && !shut && lidNow >= 1.0f;
+  const bool own = !following && atRest;
   if (!own) {
     blinking = false;
   } else if (blinking) {
@@ -268,9 +305,12 @@ static bool animate(uint32_t now) {
 static void drawEye(int16_t cx, int16_t cy, float open, uint16_t color) {
   int16_t h = (int16_t)lroundf((float)EYE_H * open);
   if (h < EYE_MIN_H) h = EYE_MIN_H;
+  int16_t w = EYE_W;
+  // A wide eye also grows a little sideways, so it reads as bigger and not only taller.
+  if (open > 1.0f) w += (int16_t)lroundf((open - 1.0f) * (float)EYE_W * WIDE_GROW);
   int16_t r = EYE_R;
   if (r > h / 2) r = h / 2;
-  canvas->fillRoundRect(cx - EYE_W / 2, cy - h / 2, EYE_W, h, r, color);
+  canvas->fillRoundRect(cx - w / 2, cy - h / 2, w, h, r, color);
 }
 
 static void render(uint32_t now) {
@@ -283,9 +323,10 @@ static void render(uint32_t now) {
     gazeX += (gazeToX - gazeX) * 0.25f;
     gazeY += (gazeToY - gazeY) * 0.25f;
     int16_t dx = (int16_t)lroundf(gazeX), dy = (int16_t)lroundf(gazeY);
-    float open = blinking ? lidOpen(now) : lidNow;
-    drawEye(cxL + dx, EYE_CY + dy, open, COLOR_CALM);
-    drawEye(cxR + dx, EYE_CY + dy, open, COLOR_CALM);
+    float openL = lid[0].now, openR = lid[1].now;
+    if (blinking) openL = openR = lidOpen(now);
+    drawEye(cxL + dx, EYE_CY + dy, openL, COLOR_CALM);
+    drawEye(cxR + dx, EYE_CY + dy, openR, COLOR_CALM);
   } else {
     uint32_t t = now - faceSinceMs;
     int16_t shake = 0;

@@ -56,6 +56,7 @@ FR 밖의 선택 하드웨어다. 구성과 계획서와 달라진 점은 DEC-04
 | 변경 경로 | `firmware/`, `backend/refocus/lcd.py`·`config.py`·`orchestrator.py`·`server.py`, `backend/scripts/check_lcd.py`·`check_runtime.py`, `backend/tests/test_lcd.py`, `backend/requirements.txt`·`requirements.lock`, `app/e2e/`·`app/e2e-packaged/`(`REFOCUS_LCD=off`), 방향 설정으로 `app/src/shared/contract.ts`·`app/electron/routes.ts`·`app/src/screens/Settings.tsx`·`app/src/mock/backend.ts`·`app/src/screens/screens.test.tsx`, `.gitignore`, 문서 |
 | 완료 조건 | 펌웨어가 보드에 올라가 이름을 대고, backend가 그 보드를 찾아 이벤트 동안 `'1'`·그 밖에는 `'0'`을 보내며, 보드가 없어도 기존 시험이 전부 통과한다. **화면에 표정이 실제로 보이는지는 사람이 본다**(`TEST_PLAN.md` "표정 LCD 실물 확인") |
 | 같은 날 사용자 요청으로 더한 것 | 경고 테두리를 유리의 둥근 모서리에 맞춤. 화면을 위아래로 뒤집는 설정 `lcd_flip`(설정 화면의 항목 하나, 계약의 `Settings`에 한 줄, 펌웨어의 방향 명령과 기억) |
+| 같은 날 더한 것 (2) | 눈 깜빡임 따라 하기(DEC-047), 두 눈을 따로 네 단계로 따라 하기 — 윙크·크게 뜬 눈(DEC-049, 사용자가 "왼쪽 눈만 감거나 눈을 더 크게 뜨는 것도 보이게 할 수 없느냐"고 물음). DEC-049는 `backend/refocus/devices.py`·`detection.py`·`config.py`·`lcd.py`·`orchestrator.py`, `firmware/src/main.cpp`(프로토콜 4), `backend/scripts/check_lcd.py`·`diagnose_eyes.py`, 시험(`test_detection.py`·`test_features.py`·`test_lcd.py`)을 고쳤다. 졸음 판정 규칙은 바꾸지 않았다. 사용자가 실제 세션에서 화면을 보고 "잘 따라 해"라고 알렸다(L-9). 단계의 경계는 측정 없이 정한 값 그대로다 |
 | 제외 | 연결 상태를 앱 화면에 보여 주기, 세 번째 표정(의심 단계), 보드의 RGB LED·IMU·SD 카드, 거치(자석·케이스), macOS에서의 확인 |
 | 판정에 미치는 영향 | 없음. FR 판정과 **출시 보류**는 그대로다. Hardware 시험(T-05, 07, 08, 09, 15, 16, 17, 19)을 대신하지 않는다 |
 

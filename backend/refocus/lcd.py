@@ -1,15 +1,16 @@
-"""Expression LCD (DECISION DEC-046): an optional USB display that mirrors one bit.
+"""Expression LCD (DECISION DEC-046): an optional USB display that mirrors the user's eyes.
 
 A Waveshare ESP32-S3-LCD-1.47B on a USB serial port draws a pair of eyes (firmware/). The
 backend tells it which face to show, one byte:
-  b"1"  a drowsiness event is open                         -> red angry eyes
-  b"o"  a session is watching and the user's lids are open -> calm eyes, open
-  b"c"  ... and the user's lids are closed                 -> calm eyes, closed (DEC-047)
-  b"0"  anything else                                      -> calm eyes that blink by themselves
+  b"1"        a drowsiness event is open                    -> red angry eyes
+  b"A".."P"   a session is watching: each of the user's eyes in one of four steps
+              (shut, narrowed, as usual, wide)              -> calm eyes drawn that way (DEC-049)
+  b"o" b"c"   the same for firmware that knows only both lids open / both closed (DEC-047)
+  b"0"        anything else                                 -> calm eyes that blink by themselves
 and which way up to draw it: b"n" upright (USB connector on the left) or b"f" turned 180
-degrees, from the user's setting. Those bytes are all that leaves the PC on this link: one
-bit of eyelid, never a frame, a landmark, a score, a transcript or a name. The only thing
-read back is the line the firmware answers b"?" with.
+degrees, from the user's setting. Those bytes are all that leaves the PC on this link: two
+bits per eye, never a frame, a landmark, a measurement, a score, a transcript or a name. The
+only thing read back is the line the firmware answers b"?" with.
 
 The display is never required. No hardware, no pyserial, a port another program holds or
 a cable pulled mid-session only mean the display is not updated; detection and alerts do
@@ -36,6 +37,17 @@ HELLO = b"?"
 UPRIGHT = b"n"
 FLIPPED = b"f"
 LIDS_SINCE_VERSION = 3  # older firmware ignores b"o" / b"c" and would be left showing a stale face
+EYES_SINCE_VERSION = 4  # ... and firmware before this one ignores the bytes for each eye
+EYE_STEPS = 4  # shut, narrowed, as usual, wide — the numbering of refocus.detection
+_EYES_BASE = ord("A")
+
+
+def eyes_byte(left: int, right: int) -> bytes:
+    """The face byte for the two eyes as the user sees the display: `left` is drawn on the
+    left of the screen and is the user's own left eye, as in a mirror. b"A" .. b"P"."""
+    if not (0 <= left < EYE_STEPS and 0 <= right < EYE_STEPS):
+        raise ValueError("an eye is drawn in one of four steps")
+    return bytes([_EYES_BASE + left * EYE_STEPS + right])
 
 
 class NullLcd:
@@ -50,6 +62,9 @@ class NullLcd:
         pass
 
     def set_lids(self, closed: bool | None) -> None:
+        pass
+
+    def set_eyes(self, steps: tuple[int, int] | None) -> None:
         pass
 
     def set_flip(self, on: bool) -> None:
@@ -109,6 +124,7 @@ class LcdLink:
         self._now = now
         self._want_alert = False
         self._want_lids: bool | None = None  # None: not being watched. False: open. True: closed.
+        self._want_eyes: tuple[int, int] | None = None  # the same frame eye by eye; also set for a wink
         self._want_flip = False
         self._version = 0  # what the connected firmware said it speaks
         self._port: Any = None
@@ -147,6 +163,16 @@ class LcdLink:
             closed = bool(closed)
         if closed != self._want_lids:
             self._want_lids = closed
+            self._wake.set()
+
+    def set_eyes(self, steps: tuple[int, int] | None) -> None:
+        """The same frame eye by eye: (the user's left, the user's right), each 0 shut .. 3
+        wide; None when the eyes were not observed. Called once per camera frame, with
+        set_lids; returns at once."""
+        if steps is not None:
+            steps = (int(steps[0]), int(steps[1]))
+        if steps != self._want_eyes:
+            self._want_eyes = steps
             self._wake.set()
 
     def set_flip(self, on: bool) -> None:
@@ -214,9 +240,12 @@ class LcdLink:
                     self._sent, self._last_write_s = want, now
 
     def _face(self) -> bytes:
-        """The one face byte for the present moment. An open event outranks the lids."""
+        """The one face byte for the present moment. An open event outranks the eyes."""
         if self._want_alert:
             return ALERT
+        eyes = self._want_eyes
+        if eyes is not None and self._version >= EYES_SINCE_VERSION:
+            return eyes_byte(*eyes)
         lids = self._want_lids
         if lids is None or self._version < LIDS_SINCE_VERSION:
             return NORMAL
