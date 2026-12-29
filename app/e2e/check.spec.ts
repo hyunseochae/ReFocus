@@ -61,7 +61,8 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: ['.'],
     cwd: APP_DIR,
-    env: { ...process.env, REFOCUS_BUILD: 'dev', REFOCUS_USER_DATA: userData, REFOCUS_SECRET_STORE: 'memory' } as Record<string, string>,
+    // REFOCUS_LCD=off: an automated run never opens the expression LCD's serial port (DEC-046).
+    env: { ...process.env, REFOCUS_BUILD: 'dev', REFOCUS_USER_DATA: userData, REFOCUS_SECRET_STORE: 'memory', REFOCUS_LCD: 'off' } as Record<string, string>,
   });
   page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');

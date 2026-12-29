@@ -18,7 +18,7 @@ export interface Route {
   name: RouteName;
   /** Normalised path, e.g. `/notes/ev_12`. */
   path: string;
-  /** Entity id for `note` (eid) and `history` (sid). */
+  /** Session id (sid) for both `note` and `history`. */
   param: string | null;
 }
 
@@ -93,8 +93,8 @@ export function navigate(path: string, opts: { replace?: boolean } = {}): void {
   }
 }
 
-export function notePath(eid: string): string {
-  return `/notes/${encodeURIComponent(eid)}`;
+export function notePath(sid: string): string {
+  return `/notes/${encodeURIComponent(sid)}`;
 }
 
 export function historyPath(sid: string): string {

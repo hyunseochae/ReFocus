@@ -1,11 +1,14 @@
 """Recovery job state machine (FR-25, FR-26, FR-27, FR-28, FR-34).
 
+One job per session (DECISION DEC-048): when a recorded session stops, its whole recording
+is transcribed once and, with consent, summarised once.
+
 PENDING -> TRANSCRIBING -> SUMMARIZING -> COMPLETED, or FAILED with the stage to resume.
 - A finished transcript is a checkpoint: a summary retry never transcribes again.
 - Consent and budget are checked immediately before every send.
 - 429 / 5xx: Retry-After or 5 s then 30 s, at most 2 automatic retries.
 - 401 / malformed answers / a lost response are never retried automatically.
-- Results for an event scheduled for deletion are discarded, never committed.
+- Results for a session scheduled for deletion are discarded, never committed.
 Called only under the orchestrator lock (single state writer).
 """
 
@@ -22,7 +25,7 @@ from .clock import Clock, iso
 from .config import Paths
 from .db import Database
 from .errors import ApiError
-from .summary import EvidenceError, SummaryOutcome, cost_usd, verify_note
+from .summary import EvidenceError, SummaryOutcome, cost_usd, estimate_request_usd, verify_note
 
 log = logging.getLogger("refocus.jobs")
 
@@ -34,7 +37,7 @@ def job_view(row: sqlite3.Row | None) -> dict | None:
         return None
     return {
         "jid": row["jid"],
-        "eid": row["eid"],
+        "sid": row["sid"],
         "phase": row["phase"],
         "failed_stage": row["failed_stage"],
         "attempt": row["attempt"],
@@ -71,26 +74,26 @@ class JobManager:
         self.overflow_notice = False
 
     # ------------------------------------------------------------------ queue
-    def enqueue(self, eid: str) -> str:
-        """Idempotent on (eid, revision). More than 3 waiting -> kept for a manual retry."""
+    def enqueue(self, sid: str) -> str:
+        """Idempotent on (sid, revision). More than 3 waiting -> kept for a manual retry."""
         now = iso(self.clock.utc_now())
         with self.db.tx():
-            existing = self.db.one("SELECT jid FROM job WHERE eid = ? AND revision = 1", (eid,))
+            existing = self.db.one("SELECT jid FROM job WHERE sid = ? AND revision = 1", (sid,))
             if existing:
                 return existing["jid"]
             waiting = self.db.scalar("SELECT COUNT(*) FROM job WHERE phase = 'PENDING'")
             jid = uuid.uuid4().hex
             if waiting >= config.MAX_PENDING_JOBS:
                 self.db.execute(
-                    "INSERT INTO job(jid, eid, phase, failed_stage, error_code, created_utc, updated_utc)"
+                    "INSERT INTO job(jid, sid, phase, failed_stage, error_code, created_utc, updated_utc)"
                     " VALUES (?, ?, 'FAILED', 'PENDING', 'queue_overflow', ?, ?)",
-                    (jid, eid, now, now),
+                    (jid, sid, now, now),
                 )
                 self.overflow_notice = True
             else:
                 self.db.execute(
-                    "INSERT INTO job(jid, eid, phase, created_utc, updated_utc) VALUES (?, ?, 'PENDING', ?, ?)",
-                    (jid, eid, now, now),
+                    "INSERT INTO job(jid, sid, phase, created_utc, updated_utc) VALUES (?, ?, 'PENDING', ?, ?)",
+                    (jid, sid, now, now),
                 )
         self.on_change()
         return jid
@@ -119,13 +122,13 @@ class JobManager:
         if self._running is not None or self.executor.busy:
             return
         row = self.db.one(
-            "SELECT j.* FROM job j JOIN event e ON e.eid = j.eid"
-            " WHERE j.phase = 'PENDING' AND e.deleting = 0 ORDER BY j.created_utc, j.rowid LIMIT 1"
+            "SELECT j.* FROM job j JOIN session s ON s.sid = j.sid"
+            " WHERE j.phase = 'PENDING' AND s.deleting = 0 ORDER BY j.created_utc, j.rowid LIMIT 1"
         )
         if row is None:
             return
         jid = row["jid"]
-        clip = self.db.one("SELECT * FROM clip WHERE eid = ?", (row["eid"],))
+        clip = self.db.one("SELECT * FROM clip WHERE sid = ? AND sealed = 1", (row["sid"],))
         if clip is None or not (self.paths.clips / clip["path"]).is_file():
             self._fail(jid, "PENDING", "clip_missing")
             return
@@ -154,8 +157,8 @@ class JobManager:
         row = self._job(jid) if jid else None
         if row is None:
             return  # deleted meanwhile: a late result is never committed (FR-31)
-        event = self.db.one("SELECT * FROM event WHERE eid = ?", (row["eid"],))
-        if event is None or event["deleting"]:
+        session = self.db.one("SELECT deleting FROM session WHERE sid = ?", (row["sid"],))
+        if session is None or session["deleting"]:
             return
         op = result.get("op")
         if op == "transcribe" and row["phase"] == "TRANSCRIBING":
@@ -169,7 +172,7 @@ class JobManager:
             code = "stt_model_missing" if result.get("error") == "stt_model_missing" else "stt_failed"
             self._fail(jid, "TRANSCRIBING", code)
             return
-        clip = self.db.one("SELECT * FROM clip WHERE eid = ?", (row["eid"],))
+        clip = self.db.one("SELECT * FROM clip WHERE sid = ?", (row["sid"],))
         if clip is None:
             self._fail(jid, "TRANSCRIBING", "clip_missing")
             return
@@ -187,7 +190,7 @@ class JobManager:
             for i, (t0, t1, text, flag) in enumerate(segments, start=1):
                 self.db.execute(
                     "INSERT INTO segment(seg_id, cid, t0, t1, text, flag) VALUES (?, ?, ?, ?, ?, ?)",
-                    (f"{clip['cid'][:8]}-{i:03d}", clip["cid"], t0, t1, text, flag),
+                    (f"{clip['cid'][:8]}-{i:04d}", clip["cid"], t0, t1, text, flag),
                 )
             self._set(jid, transcribed=1)
         if not segments:
@@ -200,11 +203,11 @@ class JobManager:
         if row is None:
             return
         jid = row["jid"]
-        event = self.db.one("SELECT * FROM event WHERE eid = ?", (row["eid"],))
-        if event is None or event["deleting"]:
+        session = self.db.one("SELECT deleting FROM session WHERE sid = ?", (row["sid"],))
+        if session is None or session["deleting"]:
             return
         # Checked right before sending, every time (FR-27, FR-34).
-        if not self.external_summary_allowed(event["sid"]):
+        if not self.external_summary_allowed(row["sid"]):
             self._complete(jid, "transcript_only")
             return
         flags = self.stub_flags()
@@ -215,18 +218,20 @@ class JobManager:
             if not key:
                 self._fail(jid, "SUMMARIZING", "summary_auth")
                 return
-            if not self.within_budget():
-                self._fail(jid, "SUMMARIZING", "summary_budget")
-                return
+        # Only ids, text and the "uncertain" flag are sent. Where in the lecture the user
+        # dozed stays on this PC: the marks in the note are worked out locally (DEC-048).
         segments = [
             {"id": s["seg_id"], "text": s["text"], "uncertain": s["flag"] == "uncertain"}
             for s in self.db.all(
-                "SELECT s.* FROM segment s JOIN clip c ON c.cid = s.cid WHERE c.eid = ? ORDER BY s.t0, s.t1",
-                (row["eid"],),
+                "SELECT s.* FROM segment s JOIN clip c ON c.cid = s.cid WHERE c.sid = ? ORDER BY s.t0, s.t1",
+                (row["sid"],),
             )
         ]
         if not segments:
             self._complete(jid, "no_speech")
+            return
+        if not stub_api and not self.within_budget(estimate_request_usd(segments)):
+            self._fail(jid, "SUMMARIZING", "summary_budget")
             return
         self._set(jid, phase="SUMMARIZING", retry_at_utc=None, failed_stage=None)
         self.executor.submit(
@@ -255,7 +260,7 @@ class JobManager:
             valid = {
                 r["seg_id"]
                 for r in self.db.all(
-                    "SELECT s.seg_id FROM segment s JOIN clip c ON c.cid = s.cid WHERE c.eid = ?", (row["eid"],)
+                    "SELECT s.seg_id FROM segment s JOIN clip c ON c.cid = s.cid WHERE c.sid = ?", (row["sid"],)
                 )
             }
             try:
@@ -267,11 +272,11 @@ class JobManager:
 
             with self.db.tx():
                 self.db.execute(
-                    "INSERT INTO note(eid, json, model, hidden_count, created_utc) VALUES (?, ?, ?, ?, ?)"
-                    " ON CONFLICT(eid) DO UPDATE SET json = excluded.json, model = excluded.model,"
+                    "INSERT INTO note(sid, json, model, hidden_count, created_utc) VALUES (?, ?, ?, ?, ?)"
+                    " ON CONFLICT(sid) DO UPDATE SET json = excluded.json, model = excluded.model,"
                     " hidden_count = excluded.hidden_count, created_utc = excluded.created_utc",
                     (
-                        row["eid"],
+                        row["sid"],
                         json.dumps(verified.body, ensure_ascii=False),
                         outcome.model,
                         verified.hidden_count,
@@ -279,7 +284,7 @@ class JobManager:
                     ),
                 )
                 if verified.title:
-                    self.db.execute("UPDATE event SET title = ? WHERE eid = ?", (verified.title, row["eid"]))
+                    self.db.execute("UPDATE session SET title = ? WHERE sid = ?", (verified.title, row["sid"]))
                 self._complete(jid, "full")
         elif kind == "refused":
             self._complete(jid, "transcript_only")
@@ -314,8 +319,8 @@ class JobManager:
         row = self._job(jid)
         if row is None:
             raise ApiError(404, "not_found")
-        event = self.db.one("SELECT deleting FROM event WHERE eid = ?", (row["eid"],))
-        if event is None or event["deleting"]:
+        session = self.db.one("SELECT deleting FROM session WHERE sid = ?", (row["sid"],))
+        if session is None or session["deleting"]:
             raise ApiError(410, "deletion_scheduled")
         if row["phase"] in ACTIVE_PHASES:
             raise ApiError(409, "job_in_progress")
@@ -362,19 +367,19 @@ class JobManager:
     def month_cost(self) -> float:
         return float(self.db.scalar("SELECT cost_usd FROM usage WHERE month = ?", (self.month_key(),)) or 0.0)
 
-    def within_budget(self) -> bool:
+    def within_budget(self, request_usd: float = config.ESTIMATED_REQUEST_USD) -> bool:
         budget = float(self.db.get_setting("monthly_budget_usd", config.DEFAULT_MONTHLY_BUDGET_USD))
-        return self.month_cost() + config.ESTIMATED_REQUEST_USD <= budget
+        return self.month_cost() + request_usd <= budget
 
     def views(self) -> list[dict]:
         rows = self.db.all(
-            "SELECT j.* FROM job j JOIN event e ON e.eid = j.eid WHERE e.deleting = 0"
+            "SELECT j.* FROM job j JOIN session s ON s.sid = j.sid WHERE s.deleting = 0"
             " AND j.phase IN ('PENDING','TRANSCRIBING','SUMMARIZING','FAILED') ORDER BY j.created_utc, j.rowid"
         )
         return [job_view(r) for r in rows]  # type: ignore[misc]
 
-    def view_for_event(self, eid: str) -> dict | None:
-        return job_view(self.db.one("SELECT * FROM job WHERE eid = ? ORDER BY revision DESC LIMIT 1", (eid,)))
+    def view_for_session(self, sid: str) -> dict | None:
+        return job_view(self.db.one("SELECT * FROM job WHERE sid = ? ORDER BY revision DESC LIMIT 1", (sid,)))
 
     @property
     def running_jid(self) -> str | None:

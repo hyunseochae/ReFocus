@@ -21,7 +21,6 @@ export type Phase = 'IDLE' | 'CALIBRATING' | 'CHECKING' | 'MONITORING' | 'ALERTI
 /** Lecture recording permission, asked per session (FR-32). Anything but `permitted` = detection only. */
 export type RecordingPermission = 'permitted' | 'denied' | 'unknown';
 
-export type BufferMinutes = 5 | 10 | 15;
 export type Sensitivity = 'low' | 'standard' | 'high';
 export type RetentionDays = 1 | 7 | 30;
 
@@ -30,7 +29,7 @@ export interface DeviceStatus {
   state: 'off' | 'on' | 'error';
   name: string | null;
   /** Why it is off / in error. */
-  reason: null | 'no_consent' | 'paused' | 'disconnected' | 'busy' | 'no_device' | 'read_failed' | 'storage_blocked';
+  reason: null | 'no_consent' | 'paused' | 'disconnected' | 'busy' | 'no_device' | 'read_failed' | 'storage_blocked' | 'write_failed';
 }
 
 export interface SessionView {
@@ -44,7 +43,12 @@ export interface SessionView {
   external_summary: boolean;
   pause_reason: null | 'user' | 'sleep' | 'no_response' | 'device' | 'consent';
   event_count: number;
-  buffer_min: BufferMinutes;
+  /**
+   * How much of this session is recorded on disk so far (DEC-048: the whole session, one
+   * file; a pause adds nothing). Null when nothing is being recorded: no permission, the
+   * permission was withdrawn, storage is blocked, or a write failed.
+   */
+  recorded_ms: number | null;
 }
 
 export interface DetectionView {
@@ -80,9 +84,10 @@ export interface OpenEventView {
 export type JobPhase = 'PENDING' | 'TRANSCRIBING' | 'SUMMARIZING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 export type NoteVariant = 'full' | 'transcript_only' | 'no_speech';
 
+/** One per recorded session: transcribe the whole recording once, then summarise it once (DEC-048). */
 export interface JobView {
   jid: string;
-  eid: string;
+  sid: string;
   phase: JobPhase;
   /** Stage to resume from when `phase === 'FAILED'`. */
   failed_stage: null | 'PENDING' | 'TRANSCRIBING' | 'SUMMARIZING';
@@ -188,7 +193,6 @@ export interface Snapshot {
 }
 
 export interface Settings {
-  buffer_min: BufferMinutes;
   sensitivity: Sensitivity;
   retention_days: RetentionDays;
   /** Default OFF (FR-07). */
@@ -197,6 +201,12 @@ export interface Settings {
   mic_id: string | null;
   summary_model: string;
   monthly_budget_usd: number;
+  /**
+   * Expression LCD (optional hardware, DEC-046) drawn turned 180°. Default OFF = the eyes
+   * read correctly with the board's USB connector on the left. Stored even when no display
+   * is connected; applied the next time one is.
+   */
+  lcd_flip: boolean;
 }
 
 export type SecretName = 'pushover_user_key' | 'pushover_app_token' | 'openai_api_key';
@@ -258,11 +268,30 @@ export interface MobileObservation {
 
 export interface Segment {
   seg_id: string;
-  /** Clip-relative ms. */
+  /** Position in the recording, ms from its first sample. */
   t0: number;
   t1: number;
   text: string;
   flag: 'ok' | 'uncertain';
+  /** Spoken, at least in part, while the user dozed (inside one of `NoteDetail.dozed`). */
+  dozed: boolean;
+}
+
+/**
+ * A stretch of the recording the user dozed through: from the start of the sign that was
+ * confirmed (e.g. 2 s before an eye-closure confirmation) to the end of the event. Worked
+ * out on this PC from the session's events; never sent anywhere. "False alarm" answers and
+ * events that fell into unrecorded time (a pause, a lost microphone) are not listed.
+ */
+export interface DozedRange {
+  eid: string;
+  /** Position in the recording, ms from its first sample. */
+  t0: number;
+  t1: number;
+  detected_utc: string;
+  closed_utc: string | null;
+  reason: DrowsinessReason;
+  reaction: null | 'direct' | 'estimated' | 'interrupted';
 }
 
 export interface Cited {
@@ -283,16 +312,15 @@ export interface NoteBody {
   prerequisites: Cited[];
 }
 
+/** The recording of one whole session. */
 export interface ClipView {
   cid: string;
   duration_ms: number;
   /** Wall-clock of the first sample (display only). */
   start_utc: string;
-  /** Clip-relative position of the drowsiness confirmation. */
-  detected_at_ms: number;
-  /** Real-time holes (mic loss / overrun). Never filled with silence or guessed text. */
+  /** Real-time holes (a pause, mic loss, overrun). Never filled with silence or guessed text. */
   gaps: { at_ms: number; duration_ms: number }[];
-  /** True when sealed without an awake confirmation (pause / stop / +60 s). */
+  /** True when the backend stopped uncleanly and the recording was sealed from what had reached the disk. */
   partial: boolean;
   /** Opaque media URL (custom protocol) usable as <audio src>. */
   audio_url: string;
@@ -300,23 +328,30 @@ export interface ClipView {
 
 export type NoteStatus = 'processing' | 'ready' | 'failed' | 'partial';
 
+/** The note of one recorded session (DEC-048). It exists once the session has stopped and its recording is sealed. */
 export interface NoteListItem {
-  eid: string;
   sid: string;
   title: string;
-  detected_utc: string;
+  started_utc: string;
+  ended_utc: string | null;
+  /** Length of the recording. */
   duration_ms: number;
   status: NoteStatus;
   variant: NoteVariant | null;
   seen: boolean;
+  /** How many dozed ranges are marked in this note. */
+  dozed_count: number;
   job: JobView | null;
 }
 
 export interface NoteDetail extends NoteListItem {
   model: string | null;
   clip: ClipView | null;
+  /** Where the user dozed, in recording order. */
+  dozed: DozedRange[];
+  /** The transcript of the whole recording. */
   segments: Segment[];
-  /** Null when there is no summary (no external consent, no speech, failure, partial clip). */
+  /** Null when there is no summary (no external consent, no speech, failure). */
   note: NoteBody | null;
   /** Summary items dropped because their evidence could not be verified. */
   hidden_count: number;
@@ -338,10 +373,7 @@ export interface EventRecord {
   /** Detection → awake confirmation. NULL when unconfirmed — never shown as 0. */
   awake_ms: number | null;
   alerts: AlertRecord[];
-  clip: null | { cid: string; duration_ms: number; partial: boolean };
-  job: JobView | null;
-  has_note: boolean;
-  /** Marked after a crash: the recording was not sealed. */
+  /** Marked after a crash: the event was open when the backend stopped. */
   incomplete: boolean;
   observations: number;
 }
@@ -354,9 +386,14 @@ export interface SessionListItem {
   active_ms: number;
   event_count: number;
   recording: RecordingPermission;
+  /** The session has a sealed recording, so there is a note to open (it may still be in the making). */
+  has_note: boolean;
 }
 
 export interface SessionDetail extends SessionListItem {
+  /** The session's recording, when it has one. */
+  clip: null | { cid: string; duration_ms: number; partial: boolean };
+  job: JobView | null;
   intervals: { begin_utc: string; end_utc: string | null; duration_ms: number }[];
   events: EventRecord[];
 }
@@ -431,7 +468,11 @@ export interface DevStatus {
 }
 export type DevScenario = 'awake' | 'eyes_closed' | 'face_lost' | 'nod_pattern' | 'writing' | 'looking_down';
 
-export type DeleteScope = { scope: 'event'; eid: string } | { scope: 'session'; sid: string } | { scope: 'all' };
+/**
+ * `note`: the session's recording, transcript and note go; its history record stays.
+ * `session`: the session and everything of it. `all`: every session.
+ */
+export type DeleteScope = { scope: 'note'; sid: string } | { scope: 'session'; sid: string } | { scope: 'all' };
 
 /** Closed command set. `[payload, result]`. */
 export interface Commands {
@@ -468,8 +509,8 @@ export interface Commands {
   'secrets.clear': [{ name: SecretName }, SecretsView];
 
   'notes.list': [void, NoteListItem[]];
-  'notes.get': [{ eid: string }, NoteDetail];
-  'notes.mark_seen': [{ eid: string }, { ok: true }];
+  'notes.get': [{ sid: string }, NoteDetail];
+  'notes.mark_seen': [{ sid: string }, { ok: true }];
   'jobs.retry': [{ jid: string }, JobView];
 
   'history.list': [void, SessionListItem[]];

@@ -128,6 +128,11 @@ function startBackend(): Promise<void> {
           settled = true;
           if (msg.ready && msg.port) {
             port = msg.port;
+            // A new process counts its snapshots from the beginning. What the previous one
+            // last said is dropped, so the first state read from this one is taken whatever
+            // its number — after a crash it can already be past 1 by the time we connect,
+            // because recovery (sealing a cut-short recording, queueing its job) publishes.
+            snapshot = null;
             resolve();
           } else reject(new Error(msg.error ?? 'backend failed to start'));
         } catch {

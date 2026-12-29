@@ -1,26 +1,29 @@
 import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { Ref } from 'react';
-import type { ClipView } from '../shared/contract';
+import type { ClipView, DozedRange } from '../shared/contract';
 import { formatTimecode } from '../lib/time';
 import { Icon } from './Icons';
 
 export interface AudioPlayerHandle {
-  /** Jump to a clip-relative position (seconds) and start playing. */
+  /** Jump to a position in the recording (seconds) and start playing. */
   seekAndPlay(seconds: number): void;
   pause(): void;
 }
 
 /**
- * Original-audio player for an event clip (S12). The source is an opaque media URL handed out
- * by the main process; positions are clip-relative. The timeline shows where drowsiness was
- * confirmed and where real-time holes are — holes have no audio and are never filled.
+ * Original-audio player for a session's recording (S12). The source is an opaque media URL
+ * handed out by the main process; positions are from the first sample of the recording. The
+ * timeline shows the ranges the user dozed through and where real-time holes are — holes
+ * have no audio and are never filled.
  */
 export function AudioPlayer({
   clip,
+  dozed = [],
   onPosition,
   ref,
 }: {
   clip: ClipView;
+  dozed?: readonly DozedRange[];
   onPosition?: (ms: number) => void;
   ref?: Ref<AudioPlayerHandle>;
 }) {
@@ -76,7 +79,7 @@ export function AudioPlayer({
     }
   }
 
-  const detectedPct = Math.min(100, Math.max(0, (clip.detected_at_ms / durationMs) * 100));
+  const pct = (ms: number) => Math.min(100, Math.max(0, (ms / durationMs) * 100));
 
   return (
     <div className="player">
@@ -118,7 +121,14 @@ export function AudioPlayer({
               title={`음성 누락 ${Math.round(g.duration_ms / 1000)}초`}
             />
           ))}
-          <span className="player__detected" style={{ left: `${detectedPct}%` }} />
+          {dozed.map((r) => (
+            <span
+              key={r.eid}
+              className="player__dozed"
+              style={{ left: `${pct(r.t0)}%`, width: `${Math.max(0.6, pct(r.t1) - pct(r.t0))}%` }}
+              title={`졸았던 구간 ${formatTimecode(r.t0)} ~ ${formatTimecode(r.t1)}`}
+            />
+          ))}
         </div>
         <input
           className="player__range"
@@ -134,7 +144,7 @@ export function AudioPlayer({
         />
       </div>
       <div className="player__legend">
-        <span className="legend legend--detected">졸음 징후 감지 지점 {formatTimecode(clip.detected_at_ms)}</span>
+        {dozed.length > 0 && <span className="legend legend--detected">졸았던 구간 {dozed.length}곳</span>}
         {clip.gaps.length > 0 && <span className="legend legend--gap">음성 누락 {clip.gaps.length}곳</span>}
       </div>
       {failed === 'load' && (

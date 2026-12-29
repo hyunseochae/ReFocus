@@ -1,8 +1,12 @@
 /**
  * E2E — reference scenario (PRD 11 기준 시나리오) on a dev build with simulated inputs:
  * setup → calibration → start → hide to tray → drowsiness confirmed → mobile request →
- * PC alert → awake confirmation → local transcription + stubbed summary → evidence playback →
- * delete → quit.
+ * PC alert → awake confirmation → pause / resume → stop → local transcription + stubbed
+ * summary of the whole session → the session's note with the dozed range marked →
+ * evidence playback → delete the note → quit.
+ *
+ * Since DECISION DEC-048 the whole session is recorded and nothing is transcribed or
+ * summarised while it runs: one job per session, queued when the session is stopped.
  *
  * Runs in an isolated profile (own DB, in-memory key store). It produces NO real-device
  * evidence: push is answered by a local stub and the camera is synthetic (FR-36).
@@ -13,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { NoteDetail, Snapshot } from '../src/shared/contract';
+import type { NoteDetail, SessionDetail, Snapshot } from '../src/shared/contract';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHOTS = process.env.REFOCUS_E2E_SHOTS;
@@ -80,7 +84,8 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: ['.'],
     cwd: APP_DIR,
-    env: { ...process.env, REFOCUS_BUILD: 'dev', REFOCUS_USER_DATA: userData, REFOCUS_SECRET_STORE: 'memory' } as Record<string, string>,
+    // REFOCUS_LCD=off: an automated run never opens the expression LCD's serial port (DEC-046).
+    env: { ...process.env, REFOCUS_BUILD: 'dev', REFOCUS_USER_DATA: userData, REFOCUS_SECRET_STORE: 'memory', REFOCUS_LCD: 'off' } as Record<string, string>,
   });
   page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
@@ -90,7 +95,7 @@ test.afterAll(async () => {
   await app?.close().catch(() => undefined);
 });
 
-test('reference scenario: detect → alert → confirm → recover → evidence playback → delete → quit', async () => {
+test('reference scenario: detect → alert → confirm → stop → session note with the dozed range → evidence playback → delete → quit', async () => {
   // ------------------------------------------------------------------ boundary checks
   const first = await waitFor('backend', () => state(page).catch(() => null), (s) => s !== null, 60_000);
   expect(first!.build).toBe('dev');
@@ -251,34 +256,74 @@ test('reference scenario: detect → alert → confirm → recover → evidence 
   await closed;
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
 
-  // ------------------------------------------------------------------ recovery (no focus steal)
-  const done = await waitFor('note', () => state(page), (s) => s.unseen_notes === 1 || s.jobs.some((j) => j.phase === 'FAILED'), 120_000);
+  // ------------------------------------------------------------------ nothing is processed while the lecture runs (DEC-048)
+  const clipsDir = path.join(userData, 'data', 'clips');
+  const midway = await state(page);
+  expect(midway.jobs).toEqual([]);
+  expect(midway.unseen_notes).toBe(0);
+  expect(midway.session!.recorded_ms).toBeGreaterThan(25_000); // the whole session so far, not a clip of the event
+  expect(await page.evaluate(() => window.refocus.invoke('notes.list'))).toEqual([]);
+  expect(fs.readdirSync(clipsDir).filter((f) => f.endsWith('.wav.part'))).toHaveLength(1); // one file, still being written
+  const running1 = (await page.evaluate((s) => window.refocus.invoke('history.get', { sid: s }), sid)) as SessionDetail;
+  expect(running1.has_note).toBe(false);
+  expect(running1.events).toHaveLength(1);
+  expect(running1.events[0]!.eid).toBe(eid);
+  expect(running1.events[0]!.reaction).toBe('direct');
+  expect(running1.events[0]!.awake_ms).toBeGreaterThan(20_000);
+  expect(running1.events[0]!.alerts.map((a) => `${a.stage}:${a.provider_status}`)).toEqual(['mobile_1:200', 'mobile_2:200', 'pc:shown']);
+
+  // ------------------------------------------------------------------ tray pause / resume: a gap in the one recording
+  await app.evaluate(() => (globalThis as unknown as { __refocusTray: { click(id: string): void } }).__refocusTray.click('pause'));
+  const paused = await waitFor('paused', () => state(page), (s) => s.phase === 'PAUSED', 8_000);
+  expect(paused.session!.sid).toBe(sid); // T-06: the tray command acted on the same session the dashboard shows
+  expect(paused.devices.camera.state).toBe('off');
+  expect(paused.devices.mic.state).toBe('off');
+  const trayPaused = await app.evaluate(() => (globalThis as unknown as { __refocusTray: { model: Record<string, unknown> } }).__refocusTray.model);
+  expect(trayPaused).toMatchObject({ state: 'paused', camera: '카메라: 꺼짐', canPause: false, canResume: true, canStop: true });
+  const frozen = paused.session!.active_ms;
+  const recordedAtPause = paused.session!.recorded_ms!;
+  await page.waitForTimeout(2_500);
+  const stillPaused = await state(page);
+  expect(stillPaused.session!.active_ms).toBe(frozen);
+  expect(stillPaused.session!.recorded_ms).toBe(recordedAtPause); // nothing is recorded during a pause
+  await app.evaluate(() => (globalThis as unknown as { __refocusTray: { click(id: string): void } }).__refocusTray.click('resume'));
+  await waitFor('resumed', () => state(page), (s) => s.phase === 'MONITORING' && s.devices.camera.state === 'on', 8_000);
+  await waitFor('recording again', () => state(page), (s) => (s.session?.recorded_ms ?? 0) > recordedAtPause + 1_000, 8_000);
+
+  // ------------------------------------------------------------------ stop → one job for the whole session (no focus steal)
+  await app.evaluate(() => (globalThis as unknown as { __refocusTray: { click(id: string): void } }).__refocusTray.click('stop'));
+  const idle = await waitFor('stopped', () => state(page), (s) => s.phase === 'IDLE', 8_000);
+  expect(idle.session).toBeNull();
+  expect(idle.devices.camera.state).toBe('off');
+  expect(idle.devices.mic.state).toBe('off');
+  const done = await waitFor('note', () => state(page), (s) => s.unseen_notes === 1 || s.jobs.some((j) => j.phase === 'FAILED'), 180_000);
   expect(done.jobs.filter((j) => j.phase === 'FAILED')).toEqual([]);
-  expect(done.phase).toBe('MONITORING'); // detection kept running during transcription
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isVisible())).toBe(false);
   const trayAfter = await app.evaluate(() => (globalThis as unknown as { __refocusTray: { model: { unseen: number } } }).__refocusTray.model);
   expect(trayAfter.unseen).toBe(1);
 
-  const history = (await page.evaluate((s) => window.refocus.invoke('history.get', { sid: s }), sid)) as {
-    events: { eid: string; reaction: string | null; awake_ms: number | null; alerts: { stage: string; provider_status: string }[]; has_note: boolean }[];
-  };
-  expect(history.events).toHaveLength(1);
-  expect(history.events[0]!.eid).toBe(eid);
-  expect(history.events[0]!.reaction).toBe('direct');
-  expect(history.events[0]!.awake_ms).toBeGreaterThan(20_000);
-  expect(history.events[0]!.alerts.map((a) => `${a.stage}:${a.provider_status}`)).toEqual(['mobile_1:200', 'mobile_2:200', 'pc:shown']);
-  expect(history.events[0]!.has_note).toBe(true);
+  // T-04: the finished session can be looked up again, with the pause excluded from its active time.
+  const finished = (await page.evaluate((s) => window.refocus.invoke('history.get', { sid: s }), sid)) as SessionDetail;
+  expect(finished.status).toBe('stopped');
+  expect(finished.ended_utc).not.toBeNull();
+  expect(finished.intervals).toHaveLength(2);
+  expect(finished.active_ms).toBe(finished.intervals.reduce((sum, i) => sum + i.duration_ms, 0));
+  expect(finished.events.map((ev) => ev.eid)).toEqual([eid]);
+  expect(finished.has_note).toBe(true);
+  expect(finished.clip!.partial).toBe(false);
 
-  // ------------------------------------------------------------------ S11 / S12 evidence + audio
+  // ------------------------------------------------------------------ S11 / S12 the session's note: evidence, dozed range, audio
   await app.evaluate(() => (globalThis as unknown as { __refocusTray: { click(id: string): void } }).__refocusTray.click('notes'));
   await waitFor('window shown', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isVisible()), (v) => v === true, 5_000);
   await expect(page).toHaveURL(/#\/notes/);
   await shot(page, '11-notes-list');
-  const detail = (await page.evaluate((e) => window.refocus.invoke('notes.get', { eid: e }), eid)) as NoteDetail;
+  const list = (await page.evaluate(() => window.refocus.invoke('notes.list'))) as { sid: string; dozed_count: number }[];
+  expect(list.map((n) => n.sid)).toEqual([sid]); // one note for the session, not one per event
+  expect(list[0]!.dozed_count).toBe(1);
+  const detail = (await page.evaluate((s) => window.refocus.invoke('notes.get', { sid: s }), sid)) as NoteDetail;
   expect(detail.variant).toBe('full');
   expect(detail.clip!.partial).toBe(false);
   expect(detail.clip!.audio_url).toMatch(/^refocus-media:\/\/clip\/[0-9a-f]+$/);
-  expect(detail.clip!.gaps).toEqual([]);
   expect(detail.segments.length).toBeGreaterThan(0);
   expect(detail.note!.summary.length).toBeGreaterThan(0);
   const ids = new Set(detail.segments.map((s) => s.seg_id));
@@ -286,15 +331,38 @@ test('reference scenario: detect → alert → confirm → recover → evidence 
     expect(item.evidence.length).toBeGreaterThan(0);
     for (const id of item.evidence) expect(ids.has(id)).toBe(true);
   }
-  // The event audio covers the session up to the confirmation, never more than buffer + 60 s.
-  expect(detail.clip!.duration_ms).toBeGreaterThan(25_000);
-  expect(detail.clip!.duration_ms).toBeLessThan(660_000);
-  expect(detail.clip!.detected_at_ms).toBeLessThan(detail.clip!.duration_ms);
+  // The recording is the whole session: everything up to the pause plus what followed, and
+  // the pause itself is a gap — it is not in the audio.
+  expect(detail.clip!.duration_ms).toBeGreaterThan(recordedAtPause + 1_000);
+  expect(Math.abs(detail.clip!.duration_ms - finished.active_ms)).toBeLessThan(3_000);
+  expect(detail.clip!.gaps).toHaveLength(1);
+  expect(Math.abs(detail.clip!.gaps[0]!.at_ms - recordedAtPause)).toBeLessThan(1_500);
+  expect(detail.clip!.gaps[0]!.duration_ms).toBeGreaterThan(2_000);
+  // Where the user dozed: one range, from the start of the closure to the answer on the overlay.
+  expect(detail.dozed).toHaveLength(1);
+  const range = detail.dozed[0]!;
+  expect(range.eid).toBe(eid);
+  expect(range.reaction).toBe('direct');
+  expect(range.t1 - range.t0).toBeGreaterThan(20_000);
+  expect(range.t1).toBeLessThanOrEqual(recordedAtPause);
+  for (const s of detail.segments) expect(s.dozed).toBe(s.t0 < range.t1 && s.t1 > range.t0);
 
-  await page.goto(page.url().replace(/#.*$/, `#/notes/${eid}`));
+  await page.goto(page.url().replace(/#.*$/, `#/notes/${sid}`));
   const chip = page.getByRole('button', { name: /근거 구간 .*로 이동해 원음 재생/ }).last();
   await expect(chip).toBeVisible();
+  await expect(page.getByRole('button', { name: /졸았던 구간 1,/ })).toBeVisible();
   await shot(page, '12-note-detail');
+  const seekedOnce = () =>
+    page.evaluate(
+      () =>
+        new Promise<{ t: number; error: number | null }>((resolve) => {
+          const a = document.querySelector('audio')!;
+          const finish = () => resolve({ t: a.currentTime, error: a.error?.code ?? null });
+          a.addEventListener('seeked', finish, { once: true });
+          a.addEventListener('error', finish, { once: true });
+          setTimeout(finish, 10_000);
+        }),
+    );
   // T-29: for up to five evidence positions, the place shown and the place where playback
   // actually starts differ by at most 0.5 s. Measured on the <audio> element's own `seeked`.
   const buttons = page.locator('.segment__btn');
@@ -304,16 +372,7 @@ test('reference scenario: detect → alert → confirm → recover → evidence 
   const errors: number[] = [];
   for (const i of order) {
     const expected = detail.segments[i]!.t0;
-    const seeked = page.evaluate(
-      () =>
-        new Promise<{ t: number; error: number | null }>((resolve) => {
-          const a = document.querySelector('audio')!;
-          const done = () => resolve({ t: a.currentTime, error: a.error?.code ?? null });
-          a.addEventListener('seeked', done, { once: true });
-          a.addEventListener('error', done, { once: true });
-          setTimeout(done, 10_000);
-        }),
-    );
+    const seeked = seekedOnce();
     await buttons.nth(i).click();
     const at = await seeked;
     expect(at.error).toBeNull();
@@ -321,6 +380,12 @@ test('reference scenario: detect → alert → confirm → recover → evidence 
     await expect(buttons.nth(i)).toHaveAttribute('aria-current', 'true');
   }
   expect(Math.max(...errors), `seek errors (ms): ${errors.join(', ')}`).toBeLessThanOrEqual(500);
+  // The dozed range plays from where it began.
+  const toRange = seekedOnce();
+  await page.getByRole('button', { name: /졸았던 구간 1,/ }).click();
+  const atRange = await toRange;
+  expect(atRange.error).toBeNull();
+  expect(Math.abs(atRange.t * 1000 - range.t0)).toBeLessThanOrEqual(500);
   const audio = await waitFor(
     'audio playing',
     () =>
@@ -336,46 +401,19 @@ test('reference scenario: detect → alert → confirm → recover → evidence 
   await page.evaluate(() => document.querySelector('audio')!.pause());
   await shot(page, '12-note-evidence-playing');
 
-  // ------------------------------------------------------------------ delete
-  const clipsDir = path.join(userData, 'data', 'clips');
-  expect(fs.readdirSync(clipsDir).filter((f) => f.endsWith('.wav'))).toHaveLength(1);
+  // ------------------------------------------------------------------ delete the note: recording, transcript and note go, the history stays
+  expect(fs.readdirSync(clipsDir)).toHaveLength(1); // sealed: the .part became the .wav
+  expect(fs.readdirSync(clipsDir)[0]!.endsWith('.wav')).toBe(true);
   await page.getByRole('button', { name: '삭제', exact: true }).click();
-  await page.getByRole('button', { name: '이 이벤트 자료 삭제' }).click();
+  await page.getByRole('button', { name: '녹음·원문·노트 삭제' }).click();
   await waitFor('note removed', () => page.evaluate(() => window.refocus.invoke('notes.list')) as Promise<unknown[]>, (l) => l.length === 0, 10_000);
   await waitFor('file removed', async () => fs.readdirSync(clipsDir), (files) => files.length === 0, 15_000);
-  const gone = await page.evaluate((e) => window.refocus.invoke('notes.get', { eid: e }).then(() => 'ok', (err: { status: number }) => err.status), eid);
+  const gone = await page.evaluate((s) => window.refocus.invoke('notes.get', { sid: s }).then(() => 'ok', (err: { status: number }) => err.status), sid);
   expect(gone).toBe(404);
-
-  // ------------------------------------------------------------------ tray pause / resume / stop
-  await app.evaluate(() => (globalThis as unknown as { __refocusTray: { click(id: string): void } }).__refocusTray.click('pause'));
-  const paused = await waitFor('paused', () => state(page), (s) => s.phase === 'PAUSED', 8_000);
-  expect(paused.session!.sid).toBe(sid); // T-06: the tray command acted on the same session the dashboard shows
-  expect(paused.devices.camera.state).toBe('off');
-  expect(paused.devices.mic.state).toBe('off');
-  const trayPaused = await app.evaluate(() => (globalThis as unknown as { __refocusTray: { model: Record<string, unknown> } }).__refocusTray.model);
-  expect(trayPaused).toMatchObject({ state: 'paused', camera: '카메라: 꺼짐', canPause: false, canResume: true, canStop: true });
-  const frozen = paused.session!.active_ms;
-  await page.waitForTimeout(2_500);
-  expect((await state(page)).session!.active_ms).toBe(frozen);
-  await app.evaluate(() => (globalThis as unknown as { __refocusTray: { click(id: string): void } }).__refocusTray.click('resume'));
-  await waitFor('resumed', () => state(page), (s) => s.phase === 'MONITORING' && s.devices.camera.state === 'on', 8_000);
-  await page.goto(page.url().replace(/#.*$/, '#/'));
-  await page.getByRole('button', { name: '세션 종료' }).click();
-  const confirmStop = page.getByRole('alertdialog').getByRole('button', { name: /종료/ });
-  if (await confirmStop.count()) await confirmStop.first().click();
-  const idle = await waitFor('stopped', () => state(page), (s) => s.phase === 'IDLE', 8_000);
-  expect(idle.session).toBeNull();
-  expect(idle.devices.camera.state).toBe('off');
-  expect(idle.devices.mic.state).toBe('off');
-  // T-04: the finished session can be looked up again, with the pause excluded from its active time.
-  const finished = (await page.evaluate((s) => window.refocus.invoke('history.get', { sid: s }), sid)) as {
-    status: string; ended_utc: string | null; active_ms: number; intervals: { duration_ms: number }[]; events: { eid: string }[];
-  };
-  expect(finished.status).toBe('stopped');
-  expect(finished.ended_utc).not.toBeNull();
-  expect(finished.intervals).toHaveLength(2);
-  expect(finished.active_ms).toBe(finished.intervals.reduce((sum, i) => sum + i.duration_ms, 0));
-  expect(finished.events.map((ev) => ev.eid)).toEqual([eid]);
+  const kept = (await page.evaluate((s) => window.refocus.invoke('history.get', { sid: s }), sid)) as SessionDetail;
+  expect(kept.has_note).toBe(false);
+  expect(kept.clip).toBeNull();
+  expect(kept.events.map((ev) => ev.eid)).toEqual([eid]);
   await page.goto(page.url().replace(/#.*$/, '#/history'));
   await page.waitForTimeout(600);
   await shot(page, '13-history');

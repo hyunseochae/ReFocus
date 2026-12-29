@@ -81,7 +81,7 @@ test('the packaged app runs on its own runtime and is a release build', async ()
   // Nothing from a developer shell may leak in: the packaged app must stand on its own.
   for (const key of Object.keys(env)) if (/^(REFOCUS_|PYTHON|VIRTUAL_ENV)/i.test(key)) delete env[key];
 
-  const app = await electron.launch({ executablePath: EXE, args: [], cwd: os.tmpdir(), env: { ...env, REFOCUS_USER_DATA: userData, REFOCUS_START_HIDDEN: '1' } });
+  const app = await electron.launch({ executablePath: EXE, args: [], cwd: os.tmpdir(), env: { ...env, REFOCUS_USER_DATA: userData, REFOCUS_START_HIDDEN: '1', REFOCUS_LCD: 'off' } });
   let backendPids: number[] = [];
   try {
     const page = await app.firstWindow();

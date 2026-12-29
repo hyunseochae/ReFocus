@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { BufferMinutes, RecordingPermission, RetentionDays, Sensitivity, Settings as SettingsData, Snapshot } from '../shared/contract';
+import type { RecordingPermission, RetentionDays, Sensitivity, Settings as SettingsData, Snapshot } from '../shared/contract';
 import { ExternalSummaryDisclosure } from '../components/ConsentDisclosure';
 import { DeleteCaveat } from '../components/DeleteCaveat';
 import { SecretsEditor } from '../components/SecretsEditor';
@@ -101,8 +101,8 @@ function SessionConsent({ snapshot }: { snapshot: Snapshot }) {
         onConfirm={() => void revoke()}
         onCancel={() => setConfirmRevoke(null)}
       >
-        <p>즉시 마이크를 닫고 RAM의 음성을 비웁니다. 지금 기록 중인 열린 녹음 파일이 있으면 폐기합니다.</p>
-        <p>이미 봉인된 이벤트 녹음은 남아 있습니다. 지우려면 노트나 학습 기록에서 삭제하세요. 졸음 징후 감지는 계속됩니다.</p>
+        <p>즉시 마이크를 닫고, <strong>이 세션에서 지금까지 녹음한 것을 전부 삭제합니다.</strong> 이 세션의 노트는 만들어지지 않습니다.</p>
+        <p>이전 세션의 녹음과 노트는 남아 있습니다. 지우려면 노트나 학습 기록에서 삭제하세요. 졸음 징후 감지는 계속됩니다.</p>
         {consent.error && (
           <p className="field__error" role="alert">
             {bridgeErrorCopy(consent.error)}
@@ -249,25 +249,6 @@ export function Settings({ snapshot }: { snapshot: Snapshot }) {
           )}
 
           {value && (
-            <Card title="음성 버퍼" icon="wave">
-              <Segmented<BufferMinutes>
-                legend="졸음 징후 확정 전 보존할 길이"
-                value={value.buffer_min}
-                onChange={(buffer_min) => void update({ buffer_min })}
-                disabled={save.pending}
-                options={[
-                  { value: 5, label: '5분' },
-                  { value: 10, label: '10분', hint: '기본' },
-                  { value: 15, label: '15분' },
-                ]}
-              />
-              <p className="field__hint">
-                전체 강의를 저장하지 않고 이 길이만 RAM에서 순환시킵니다. <strong>변경은 다음 연속 수집을 시작할 때부터 적용됩니다.</strong>
-              </p>
-            </Card>
-          )}
-
-          {value && (
             <Card title="전원" icon="moon">
               <Toggle
                 checked={value.prevent_sleep}
@@ -276,6 +257,19 @@ export function Settings({ snapshot }: { snapshot: Snapshot }) {
                 label="세션 중 절전 방지"
                 description="기본은 꺼짐입니다. 꺼 두면 PC가 절전에 들어갈 때 세션을 일시정지하고, 복귀한 뒤에도 직접 재개하기 전에는 수집하지 않습니다."
               />
+            </Card>
+          )}
+
+          {value && (
+            <Card title="표정 LCD" icon="eye">
+              <Toggle
+                checked={value.lcd_flip}
+                onChange={(lcd_flip) => void update({ lcd_flip })}
+                disabled={save.pending}
+                label="화면 위아래 뒤집기"
+                description="기본은 꺼짐이며, 보드의 전원(USB) 단자가 왼쪽에 올 때 눈이 바로 보입니다. 단자가 오른쪽에 오도록 달았다면 켜세요. 보드가 방향을 기억하고, 지금 연결돼 있지 않으면 다음에 연결될 때 적용됩니다."
+              />
+              <p className="field__hint">USB로 꽂는 선택 장치입니다. 없으면 이 설정은 아무 일도 하지 않습니다.</p>
             </Card>
           )}
 

@@ -72,11 +72,26 @@ AWAKE_HOLD_MS = 3000
 PUSH_TTL_S = 30
 PUSH_TIMEOUT_S = 5.0
 
-# --- Audio (FR-09, FR-22..FR-24) ---------------------------------------------------------
+# --- Expression LCD (DECISION DEC-046) ---------------------------------------------------
+# An optional USB display (Waveshare ESP32-S3-LCD-1.47B) that shows one bit: a drowsiness
+# event is open, or not. These IDs are the ESP32-S3's built-in USB serial, which every board
+# with that chip shares, so a port is used only after the firmware has named itself.
+LCD_USB_IDS = ((0x303A, 0x1001),)
+LCD_BAUD = 115200
+LCD_ID_PREFIX = "REFOCUS-LCD "
+LCD_HELLO_TRIES = 3  # a board that is still booting misses the first question
+LCD_READ_TIMEOUT_S = 0.5
+LCD_WRITE_TIMEOUT_S = 0.5
+LCD_RESCAN_S = 3.0  # how often an absent display is looked for
+LCD_POLL_S = 0.5
+# The state is repeated this often. The firmware drops an alert it has not heard about for
+# 10 s (HOST_TIMEOUT_MS in firmware/src/main.cpp), so a dead backend cannot leave it on.
+LCD_KEEPALIVE_S = 2.0
+
+# --- Audio (FR-09, FR-22..FR-24 as changed by DECISION DEC-048) ---------------------------
+# A session with recording permission is recorded whole, to one file. The 5 / 10 / 15 minute
+# RAM ring of v1.1 and its setting are gone.
 SAMPLE_RATE = 16_000
-CHUNK_SAMPLES = SAMPLE_RATE  # 1-second RAM chunks
-BUFFER_CHOICES_MIN = (5, 10, 15)
-DEFAULT_BUFFER_MIN = 10
 MIC_STALL_MS = 1500
 MIC_REOPEN_EVERY_MS = 2000
 
@@ -92,8 +107,11 @@ DEFAULT_SUMMARY_MODEL = "gpt-6.1-terra"
 PRICE_INPUT_PER_M = 1.0
 PRICE_OUTPUT_PER_M = 5.0
 DEFAULT_MONTHLY_BUDGET_USD = 3.0
-ESTIMATED_REQUEST_USD = 0.009
-SUMMARY_TIMEOUT_S = 90.0
+ESTIMATED_REQUEST_USD = 0.009  # the least a request is counted as; a whole lecture is estimated from its size
+# One request now carries a whole lecture (DEC-048): a longer answer and more time to write it.
+# Neither figure has been tried against the real service (no call has ever been made, DEC-019).
+SUMMARY_MAX_OUTPUT_TOKENS = 6000
+SUMMARY_TIMEOUT_S = 180.0
 
 # --- Storage (FR-33) ---------------------------------------------------------------------
 MIN_FREE_BYTES = 500 * 1024 * 1024

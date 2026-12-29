@@ -1,0 +1,288 @@
+"""Expression LCD (DECISION DEC-046): an optional USB display that mirrors one bit.
+
+A Waveshare ESP32-S3-LCD-1.47B on a USB serial port draws a pair of eyes (firmware/). The
+backend tells it which face to show, one byte:
+  b"1"  a drowsiness event is open                         -> red angry eyes
+  b"o"  a session is watching and the user's lids are open -> calm eyes, open
+  b"c"  ... and the user's lids are closed                 -> calm eyes, closed (DEC-047)
+  b"0"  anything else                                      -> calm eyes that blink by themselves
+and which way up to draw it: b"n" upright (USB connector on the left) or b"f" turned 180
+degrees, from the user's setting. Those bytes are all that leaves the PC on this link: one
+bit of eyelid, never a frame, a landmark, a score, a transcript or a name. The only thing
+read back is the line the firmware answers b"?" with.
+
+The display is never required. No hardware, no pyserial, a port another program holds or
+a cable pulled mid-session only mean the display is not updated; detection and alerts do
+not notice. All serial I/O happens on this module's own thread, so a stalled port can
+never hold the orchestrator's lock.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Any, Callable, Iterable
+
+from . import config
+
+log = logging.getLogger("refocus.lcd")
+
+NORMAL = b"0"
+ALERT = b"1"
+LIDS_OPEN = b"o"
+LIDS_CLOSED = b"c"
+HELLO = b"?"
+UPRIGHT = b"n"
+FLIPPED = b"f"
+LIDS_SINCE_VERSION = 3  # older firmware ignores b"o" / b"c" and would be left showing a stale face
+
+
+class NullLcd:
+    """No display at all: automated tests and REFOCUS_LCD=off."""
+
+    connected = False
+
+    def start(self) -> None:
+        pass
+
+    def set_alert(self, on: bool) -> None:
+        pass
+
+    def set_lids(self, closed: bool | None) -> None:
+        pass
+
+    def set_flip(self, on: bool) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+class LcdUnavailable(Exception):
+    """The display cannot be looked for at all. The text goes to the log as it is."""
+
+
+def find_ports() -> list[str]:
+    """Serial ports whose USB IDs match the board."""
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        raise LcdUnavailable("pyserial is not installed, the display is not looked for") from None
+    return [p.device for p in list_ports.comports() if (p.vid, p.pid) in config.LCD_USB_IDS]
+
+
+def open_port(device: str) -> Any:
+    import serial
+
+    port = serial.Serial()
+    port.port = device
+    port.baudrate = config.LCD_BAUD
+    port.timeout = config.LCD_READ_TIMEOUT_S
+    port.write_timeout = config.LCD_WRITE_TIMEOUT_S
+    # Leave the modem lines low: on this chip a DTR/RTS edge is the reset signal.
+    port.dtr = False
+    port.rts = False
+    port.open()
+    return port
+
+
+def _close_quietly(port: Any) -> None:
+    if port is not None:
+        try:
+            port.close()
+        except Exception:
+            pass
+
+
+class LcdLink:
+    """Keeps the display, when there is one, showing the state asked for with set_alert()."""
+
+    def __init__(
+        self,
+        find: Callable[[], Iterable[str]] = find_ports,
+        open_: Callable[[str], Any] = open_port,
+        now: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._find = find
+        self._open = open_
+        self._now = now
+        self._want_alert = False
+        self._want_lids: bool | None = None  # None: not being watched. False: open. True: closed.
+        self._want_flip = False
+        self._version = 0  # what the connected firmware said it speaks
+        self._port: Any = None
+        self._device: str | None = None
+        self._sent: bytes | None = None
+        self._sent_flip: bytes | None = None
+        self._last_write_s = 0.0
+        self._next_scan_s = float("-inf")
+        self._said: str | None = None
+        self._io = threading.Lock()  # one pass at a time; close() waits for the pass in progress
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def connected(self) -> bool:
+        return self._port is not None
+
+    # ------------------------------------------------------------------ called by the orchestrator
+    def start(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="refocus-lcd", daemon=True)
+            self._thread.start()
+
+    def set_alert(self, on: bool) -> None:
+        """Records what the display should show and returns at once. Never touches the port."""
+        on = bool(on)
+        if on != self._want_alert:
+            self._want_alert = on
+            self._wake.set()
+
+    def set_lids(self, closed: bool | None) -> None:
+        """The user's lids in the frame just judged: True closed, False open, None not observed
+        (no session, no face, judgement held). Called once per camera frame; returns at once."""
+        if closed is not None:
+            closed = bool(closed)
+        if closed != self._want_lids:
+            self._want_lids = closed
+            self._wake.set()
+
+    def set_flip(self, on: bool) -> None:
+        """Which way up the picture is drawn (the user's setting). Returns at once, like set_alert."""
+        on = bool(on)
+        if on != self._want_flip:
+            self._want_flip = on
+            self._wake.set()
+
+    def close(self) -> None:
+        """App quit: calm the face and release the port."""
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(2.0)
+            self._thread = None
+        # If a pass is still stuck in a slow port, leave it: the thread is a daemon and the
+        # firmware calms an alert by itself once the repeats stop.
+        if not self._io.acquire(timeout=2.0):
+            return
+        try:
+            if self._port is not None:
+                try:
+                    self._port.write(NORMAL)
+                except Exception:
+                    pass
+                self._drop(None)
+        finally:
+            self._io.release()
+
+    # ------------------------------------------------------------------ the link's own thread
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.step()
+            except Exception:  # a display fault is never worth a dead thread
+                log.exception("lcd pass failed")
+            self._wake.wait(config.LCD_POLL_S)
+            self._wake.clear()
+
+    def step(self) -> None:
+        """One pass: look for the display if there is none, then bring it up to date."""
+        with self._io:
+            if self._stop.is_set():
+                return
+            now = self._now()
+            if self._port is None:
+                if now < self._next_scan_s:
+                    return
+                self._next_scan_s = now + config.LCD_RESCAN_S
+                self._connect()
+                if self._port is None:
+                    return
+                now = self._now()
+            # Orientation first, so a board that was just plugged in turns before it is seen.
+            # It goes out on a change and after every (re)connection; the board keeps it.
+            flip = FLIPPED if self._want_flip else UPRIGHT
+            if flip != self._sent_flip:
+                if not self._write(flip, now):
+                    return
+                self._sent_flip = flip
+            want = self._face()
+            if want != self._sent or now - self._last_write_s >= config.LCD_KEEPALIVE_S:
+                if self._write(want, now):
+                    self._sent, self._last_write_s = want, now
+
+    def _face(self) -> bytes:
+        """The one face byte for the present moment. An open event outranks the lids."""
+        if self._want_alert:
+            return ALERT
+        lids = self._want_lids
+        if lids is None or self._version < LIDS_SINCE_VERSION:
+            return NORMAL
+        return LIDS_CLOSED if lids else LIDS_OPEN
+
+    def _connect(self) -> None:
+        try:
+            devices = list(self._find())
+        except LcdUnavailable as exc:
+            self._say(str(exc))
+            return
+        except Exception as exc:
+            self._say(f"port scan failed ({type(exc).__name__})")
+            return
+        if not devices:
+            self._say("no display found")
+            return
+        for device in devices:
+            port = None
+            try:
+                port = self._open(device)
+                version = self._ask_name(port)
+            except Exception as exc:  # busy, access denied, unplugged between scan and open
+                _close_quietly(port)
+                self._say(f"{device}: cannot be opened ({type(exc).__name__})")
+                continue
+            if version:
+                self._port, self._device, self._sent, self._sent_flip = port, device, None, None
+                self._version = version
+                self._say(f"{device}: display connected (protocol {version})")
+                return
+            _close_quietly(port)
+            self._say(f"{device}: not a ReFocus display, left alone")
+
+    @staticmethod
+    def _ask_name(port: Any) -> int:
+        """The protocol version the firmware names itself with, 0 if it does not name itself.
+        Nothing but '?' is written before that."""
+        port.reset_input_buffer()
+        for _ in range(config.LCD_HELLO_TRIES):
+            port.write(HELLO)
+            text = port.readline().decode("ascii", "replace")
+            at = text.find(config.LCD_ID_PREFIX)
+            if at >= 0:
+                digits = text[at + len(config.LCD_ID_PREFIX):].split(" ", 1)[0].strip()
+                return int(digits) if digits.isdigit() and int(digits) > 0 else 1
+        return 0
+
+    def _write(self, payload: bytes, now: float) -> bool:
+        try:
+            self._port.write(payload)
+        except Exception as exc:  # unplugged, or the board stopped reading
+            self._drop(f"{self._device}: display lost ({type(exc).__name__})")
+            self._next_scan_s = now + config.LCD_RESCAN_S
+            return False
+        return True
+
+    def _drop(self, why: str | None) -> None:
+        _close_quietly(self._port)
+        self._port, self._device, self._sent, self._sent_flip = None, None, None, None
+        self._version = 0
+        if why:
+            self._say(why)
+
+    def _say(self, text: str) -> None:
+        """Log a change of situation once, not on every retry."""
+        if text != self._said:
+            self._said = text
+            log.info("lcd %s", text)

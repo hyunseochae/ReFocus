@@ -1,11 +1,15 @@
 """Local data lifecycle (FR-31, FR-33, FR-35): quota, retention, deletion, crash recovery.
 
-- Before a write: free space >= 500 MB and user data <= 2 GB, otherwise audio is not kept
-  (detection continues) — recent notes are never evicted to make room.
+Since DECISION DEC-048 the recording, its transcript and its note belong to a session.
+
+- Before a recording starts and while it runs: free space >= 500 MB and user data <= 2 GB,
+  otherwise audio is not kept (detection continues) — nothing recent is evicted to make room.
 - Retention 1 / 7 / 30 days removes expired recordings, transcripts and notes only.
 - Deletion: mark -> cancel jobs -> remove files -> verify -> clean DB. A locked file stays
-  queued and is retried; nothing goes through the recycle bin. Deleting one item removes
-  its recording, transcript and note; the history record goes with its session.
+  queued and is retried; nothing goes through the recycle bin. Deleting a note removes the
+  session's recording, transcript and note; the history record goes with its session.
+- After an unclean stop the recording that was being written is sealed from what reached
+  the disk and marked partial.
 Called under the orchestrator lock.
 """
 
@@ -18,10 +22,10 @@ from datetime import timedelta
 from pathlib import Path
 
 from . import config
-from .audio_ring import file_sha256
 from .clock import Clock, iso, parse_iso
 from .config import Paths
 from .db import Database
+from .recording import HEADER_BYTES, PART_SUFFIX, file_sha256, seal_part
 
 log = logging.getLogger("refocus.storage")
 
@@ -33,6 +37,8 @@ class Storage:
         self.clock = clock
         self._view: dict | None = None
         self._view_at_ms = -10**12
+        # Sessions whose recording was sealed by recover(): the caller queues their jobs.
+        self.recovered: list[str] = []
         # Test hooks (FR-36 fault injection): override measured values.
         self.free_bytes_override: int | None = None
         self.used_bytes_override: int | None = None
@@ -61,7 +67,7 @@ class Storage:
             return 0
 
     def check_write(self, extra_bytes: int = 0) -> str | None:
-        """None when a new file may be written, else 'low_disk' | 'quota'."""
+        """None when recording may start or go on, else 'low_disk' | 'quota'."""
         if self.free_bytes() - extra_bytes < config.MIN_FREE_BYTES:
             return "low_disk"
         if self.used_bytes() + extra_bytes > config.QUOTA_BYTES:
@@ -114,65 +120,65 @@ class Storage:
     def pending_count(self) -> int:
         return int(self.db.scalar("SELECT COUNT(*) FROM pending_delete") or 0)
 
-    # ------------------------------------------------------------------ deletion
-    def delete_events(self, eids: list[str], jobs=None) -> int:
-        """Returns the number of files still waiting to be removed."""
-        if not eids:
-            return self.pending_count()
-        marks = ",".join("?" for _ in eids)
-        with self.db.tx():
-            self.db.execute(f"UPDATE event SET deleting = 1 WHERE eid IN ({marks})", tuple(eids))
-        if jobs is not None:
-            jobs.forget([r["jid"] for r in self.db.all(f"SELECT jid FROM job WHERE eid IN ({marks})", tuple(eids))])
-        names = [r["path"] for r in self.db.all(f"SELECT path FROM clip WHERE eid IN ({marks})", tuple(eids))]
-        with self.db.tx():
-            for name in names:
-                self._remove_file(name)
-            self.db.execute(f"DELETE FROM observation WHERE eid IN ({marks})", tuple(eids))
-            self.db.execute(f"DELETE FROM command WHERE eid IN ({marks})", tuple(eids))
-            self.db.execute(f"DELETE FROM event WHERE eid IN ({marks})", tuple(eids))
-        self._view = None
-        return self.pending_count()
+    def _recording_files(self, sids: list[str]) -> list[str]:
+        """File names a session's recording may be under: sealed, and still being written."""
+        if not sids:
+            return []
+        marks = ",".join("?" for _ in sids)
+        names: list[str] = []
+        for row in self.db.all(f"SELECT path FROM clip WHERE sid IN ({marks})", tuple(sids)):
+            names += [row["path"], row["path"] + PART_SUFFIX]
+        return names
 
-    def purge_materials(self, eids: list[str], jobs=None) -> int:
-        """Single-item delete: remove the recording, transcript, note and job of each event.
-        The history record (detection time, alert history) stays until the session is deleted.
+    # ------------------------------------------------------------------ deletion
+    def purge_materials(self, sids: list[str], jobs=None) -> int:
+        """Delete a note: remove the recording, transcript, note and job of each session.
+        The history record (times, events, alert history) stays until the session is deleted.
         Returns the number of files still waiting to be removed."""
-        if not eids:
+        if not sids:
             return self.pending_count()
-        marks = ",".join("?" for _ in eids)
+        marks = ",".join("?" for _ in sids)
         with self.db.tx():
             # While set, access is refused (410) and late worker results are dropped.
-            self.db.execute(f"UPDATE event SET deleting = 1 WHERE eid IN ({marks})", tuple(eids))
+            self.db.execute(f"UPDATE session SET deleting = 1 WHERE sid IN ({marks})", tuple(sids))
         if jobs is not None:
-            jobs.forget([r["jid"] for r in self.db.all(f"SELECT jid FROM job WHERE eid IN ({marks})", tuple(eids))])
-        names = [r["path"] for r in self.db.all(f"SELECT path FROM clip WHERE eid IN ({marks})", tuple(eids))]
+            jobs.forget([r["jid"] for r in self.db.all(f"SELECT jid FROM job WHERE sid IN ({marks})", tuple(sids))])
+        names = self._recording_files(sids)
         with self.db.tx():
             for name in names:
                 self._remove_file(name)
-            self.db.execute(f"DELETE FROM note WHERE eid IN ({marks})", tuple(eids))
-            self.db.execute(f"DELETE FROM job WHERE eid IN ({marks})", tuple(eids))
-            self.db.execute(f"DELETE FROM clip WHERE eid IN ({marks})", tuple(eids))
+            self.db.execute(f"DELETE FROM note WHERE sid IN ({marks})", tuple(sids))
+            self.db.execute(f"DELETE FROM job WHERE sid IN ({marks})", tuple(sids))
+            self.db.execute(f"DELETE FROM clip WHERE sid IN ({marks})", tuple(sids))  # segments cascade
             self.db.execute(
-                f"UPDATE event SET deleting = 0, purged = 1, title = NULL, seen = 1 WHERE eid IN ({marks})", tuple(eids)
+                f"UPDATE session SET deleting = 0, purged = 1, title = NULL, seen = 1 WHERE sid IN ({marks})",
+                tuple(sids),
             )
         self._view = None
         return self.pending_count()
 
     def delete_session(self, sid: str, jobs=None) -> int:
-        eids = [r["eid"] for r in self.db.all("SELECT eid FROM event WHERE sid = ?", (sid,))]
-        pending = self.delete_events(eids, jobs)
-        self.db.execute("DELETE FROM session WHERE sid = ?", (sid,))
-        return pending
+        """The session and everything of it: recording, transcript, note and history."""
+        self.purge_materials([sid], jobs)
+        with self.db.tx():
+            eids = [r["eid"] for r in self.db.all("SELECT eid FROM event WHERE sid = ?", (sid,))]
+            if eids:
+                marks = ",".join("?" for _ in eids)
+                self.db.execute(f"DELETE FROM observation WHERE eid IN ({marks})", tuple(eids))
+                self.db.execute(f"DELETE FROM command WHERE eid IN ({marks})", tuple(eids))
+            self.db.execute("DELETE FROM session WHERE sid = ?", (sid,))  # events, intervals, consent cascade
+        self._view = None
+        return self.pending_count()
 
     def delete_all(self, jobs=None) -> int:
-        eids = [r["eid"] for r in self.db.all("SELECT eid FROM event")]
-        self.delete_events(eids, jobs)
+        sids = [r["sid"] for r in self.db.all("SELECT sid FROM session")]
+        self.purge_materials(sids, jobs)
         with self.db.tx():
             self.db.execute("DELETE FROM session")
             self.db.execute("DELETE FROM observation")
             self.db.execute("DELETE FROM mobile_test")
             self.db.execute("DELETE FROM command")
+        self.purge_legacy()
         self._sweep_orphans()
         self.db.checkpoint()
         return self.pending_count()
@@ -182,21 +188,47 @@ class Storage:
         """Remove recordings / transcripts / notes older than the retention period.
         Session and event history (times, counts) is kept until the user deletes it."""
         cutoff = self.clock.utc_now() - timedelta(days=retention_days)
-        expired: list[str] = []
-        for row in self.db.all(
-            "SELECT c.eid, c.path, c.created_utc FROM clip c JOIN event e ON e.eid = c.eid WHERE e.deleting = 0"
-        ):
-            if parse_iso(row["created_utc"]) < cutoff:
-                expired.append(row["eid"])
+        expired = [
+            row["sid"]
+            for row in self.db.all(
+                "SELECT c.sid, c.created_utc FROM clip c JOIN session s ON s.sid = c.sid"
+                " WHERE c.sealed = 1 AND s.deleting = 0"
+            )
+            if parse_iso(row["created_utc"]) < cutoff
+        ]
         if not expired:
             return 0
         self.purge_materials(expired, jobs)
-        log.info("retention removed content of %d event(s)", len(expired))
+        log.info("retention removed the recording and note of %d session(s)", len(expired))
         return len(expired)
+
+    # ------------------------------------------------------------------ schema 1 leftovers
+    def purge_legacy(self) -> int:
+        """Remove what a schema-1 database kept per drowsiness event: the clips, and then the
+        tables set aside by the DB layer (DEC-048). There is no place for them in schema 2,
+        and data that no screen shows must not stay on the disk. History rows are untouched.
+        Returns the number of clips removed."""
+        tables = self.db.legacy_tables()
+        if not tables:
+            return 0
+        names: list[str] = []
+        if "legacy_v1_clip" in tables:
+            names = [r["path"] for r in self.db.all("SELECT path FROM legacy_v1_clip")]
+        with self.db.tx():
+            for name in names:
+                self._remove_file(name)
+            # Children first: legacy_v1_segment refers to legacy_v1_clip.
+            for table in ("legacy_v1_note", "legacy_v1_job", "legacy_v1_segment", "legacy_v1_clip"):
+                if table in tables:
+                    self.db.execute(f"DROP TABLE {table}")
+        self._view = None
+        log.info("schema 1 -> 2: removed %d event clip(s) with their transcripts and notes", len(names))
+        return len(names)
 
     # ------------------------------------------------------------------ recovery
     def _sweep_orphans(self) -> None:
-        known = {r["path"] for r in self.db.all("SELECT path FROM clip")}
+        known = {r["path"] for r in self.db.all("SELECT path FROM clip WHERE sealed = 1")}
+        known |= {r["path"] + PART_SUFFIX for r in self.db.all("SELECT path FROM clip WHERE sealed = 0")}
         known |= {r["path"] for r in self.db.all("SELECT path FROM pending_delete")}
         try:
             entries = list(self.paths.clips.iterdir())
@@ -205,12 +237,53 @@ class Storage:
         for entry in entries:
             if not entry.is_file():
                 continue
-            # Unfinished temp files and files that never got a DB row are not finished data.
-            if entry.name.endswith(".tmp") or entry.name not in known:
+            # Files that never got a DB row, or whose row is gone, are not finished data.
+            if entry.name not in known:
                 try:
                     entry.unlink()
                 except OSError:
                     pass
+
+    def _seal_interrupted(self) -> None:
+        """A recording whose sealing was never recorded: seal what reached the disk, or drop
+        the row when nothing did.
+
+        Two ways to get here. The backend died while the session ran: the `.part` is sealed
+        and marked partial. Or the session was stopped and the backend went away while the
+        file was being sealed (quit during the hash of a long lecture): the recording is
+        whole, whether the rename had already happened or not, and is not marked partial."""
+        self.recovered = []
+        for row in self.db.all(
+            "SELECT c.*, s.status FROM clip c JOIN session s ON s.sid = c.sid WHERE c.sealed = 0"
+        ):
+            part = self.paths.clips / (row["path"] + PART_SUFFIX)
+            final = self.paths.clips / row["path"]
+            try:
+                if part.is_file() and os.path.getsize(part) > HEADER_BYTES + 1:
+                    sha, size, samples = seal_part(part, final)
+                elif not part.exists() and final.is_file() and os.path.getsize(final) > HEADER_BYTES + 1:
+                    # Renamed already; only the row was left behind.
+                    size = os.path.getsize(final)
+                    sha, samples = file_sha256(final), (size - HEADER_BYTES) // 2
+                else:
+                    part.unlink(missing_ok=True)
+                    self.db.execute("DELETE FROM clip WHERE cid = ?", (row["cid"],))
+                    continue
+            except OSError as exc:
+                log.error("interrupted recording could not be sealed: %s", type(exc).__name__)
+                continue
+            # After a crash the last checkpoint may be a few seconds behind the file: gaps after
+            # it are unknown, which is what `partial` tells the reader. A session that was
+            # stopped wrote its final position and gaps before the sealing began.
+            partial = 0 if row["status"] == "stopped" else 1
+            self.db.execute(
+                "UPDATE clip SET sealed = 1, partial = ?, sha256 = ?, bytes = ?, samples = ? WHERE cid = ?",
+                (partial, sha, size, samples, row["cid"]),
+            )
+            self.recovered.append(row["sid"])
+            log.info(
+                "sealed %s recording (%d s)", "an interrupted" if partial else "a stopped", samples // config.SAMPLE_RATE
+            )
 
     def recover(self) -> bool:
         """Startup integrity pass. Returns True when an unclean shutdown was found."""
@@ -223,7 +296,7 @@ class Storage:
                 self.db.execute(
                     "UPDATE interval SET end_ms = MAX(begin_ms, ?) WHERE sid = ? AND end_ms IS NULL", (last, s["sid"])
                 )
-                # An open event had no sealed recording: marked incomplete, never "completed".
+                # An open event has no confirmed end: marked incomplete, never "completed".
                 self.db.execute(
                     "UPDATE event SET closed_ms = MAX(detected_ms, ?), reaction = 'interrupted', incomplete = 1"
                     " WHERE sid = ? AND closed_ms IS NULL",
@@ -233,16 +306,18 @@ class Storage:
                 self.db.execute(
                     "UPDATE session SET status = 'interrupted', end_utc = ? WHERE sid = ?", (end_utc, s["sid"])
                 )
+        self.purge_legacy()
         # Deletions that were interrupted finish now.
-        leftover = [r["eid"] for r in self.db.all("SELECT eid FROM event WHERE deleting = 1")]
+        leftover = [r["sid"] for r in self.db.all("SELECT sid FROM session WHERE deleting = 1")]
         if leftover:
             self.purge_materials(leftover)
+        self._seal_interrupted()
         self.retry_pending_deletes()
         self._sweep_orphans()
         # Verify sealed files that still have work to do.
         for row in self.db.all(
-            "SELECT c.cid, c.eid, c.path, c.sha256, j.jid FROM clip c JOIN job j ON j.eid = c.eid"
-            " WHERE j.phase IN ('PENDING','TRANSCRIBING','SUMMARIZING')"
+            "SELECT c.cid, c.sid, c.path, c.sha256, j.jid FROM clip c JOIN job j ON j.sid = c.sid"
+            " WHERE c.sealed = 1 AND j.phase IN ('PENDING','TRANSCRIBING','SUMMARIZING')"
         ):
             path = self.paths.clips / row["path"]
             ok = path.is_file() and file_sha256(path) == row["sha256"]
@@ -252,5 +327,4 @@ class Storage:
                     " updated_utc = ? WHERE jid = ?",
                     (now_iso, row["jid"]),
                 )
-                self.db.execute("UPDATE event SET incomplete = 1 WHERE eid = ?", (row["eid"],))
         return crashed

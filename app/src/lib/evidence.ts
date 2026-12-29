@@ -1,4 +1,4 @@
-import type { ClipView, Segment } from '../shared/contract';
+import type { Cited, ClipView, DozedRange, Segment } from '../shared/contract';
 
 export type SegmentIndex = ReadonlyMap<string, Segment>;
 
@@ -25,7 +25,12 @@ export function resolveEvidence(evidence: readonly string[], index: SegmentIndex
   return out.sort((a, b) => a.t0 - b.t0);
 }
 
-/** Audio position (seconds) to seek to when a segment is chosen: its clip-relative start. */
+/** True when a summary sentence rests on something said while the user dozed (DEC-048). */
+export function citesDozed(item: Pick<Cited, 'evidence'>, index: SegmentIndex): boolean {
+  return item.evidence.some((id) => index.get(id)?.dozed === true);
+}
+
+/** Audio position (seconds) to seek to when a segment is chosen: its start in the recording. */
 export function seekSeconds(segment: Pick<Segment, 't0'>): number {
   return Math.max(0, segment.t0) / 1000;
 }
@@ -41,26 +46,40 @@ export function segmentAt(segments: readonly Segment[], positionMs: number): Seg
 export type TranscriptRow =
   | { kind: 'segment'; key: string; segment: Segment }
   | { kind: 'gap'; key: string; at_ms: number; duration_ms: number }
-  | { kind: 'detection'; key: string; at_ms: number };
+  | { kind: 'dozed_start'; key: string; range: DozedRange }
+  | { kind: 'dozed_end'; key: string; range: DozedRange };
 
 /**
- * Transcript in time order with the real-time holes (mic loss / overrun) and the drowsiness
- * confirmation marker placed where they belong. Gaps are shown as gaps — no filler text.
+ * Transcript in time order with the real-time holes (a pause, mic loss, overrun) and the
+ * beginning and end of every dozed range placed where they belong. Gaps are shown as gaps —
+ * no filler text. A segment that straddles a mark stays whole; its own `dozed` flag says
+ * whether it is highlighted.
  */
 export function buildTranscriptRows(
   segments: readonly Segment[],
-  clip: Pick<ClipView, 'gaps' | 'detected_at_ms'> | null,
+  clip: Pick<ClipView, 'gaps'> | null,
+  dozed: readonly DozedRange[] = [],
 ): TranscriptRow[] {
   type Marker = { at: number; order: number; row: TranscriptRow };
   const items: Marker[] = [];
   [...segments]
     .sort((a, b) => a.t0 - b.t0)
-    .forEach((segment) => items.push({ at: segment.t0, order: 2, row: { kind: 'segment', key: segment.seg_id, segment } }));
+    .forEach((segment) => items.push({ at: segment.t0, order: 3, row: { kind: 'segment', key: segment.seg_id, segment } }));
   if (clip) {
     clip.gaps.forEach((g, i) =>
-      items.push({ at: g.at_ms, order: 0, row: { kind: 'gap', key: `gap-${i}-${g.at_ms}`, at_ms: g.at_ms, duration_ms: g.duration_ms } }),
+      items.push({ at: g.at_ms, order: 1, row: { kind: 'gap', key: `gap-${i}-${g.at_ms}`, at_ms: g.at_ms, duration_ms: g.duration_ms } }),
     );
-    items.push({ at: clip.detected_at_ms, order: 1, row: { kind: 'detection', key: 'detection', at_ms: clip.detected_at_ms } });
   }
+  dozed.forEach((range) => {
+    // The start goes in front of the first segment that is at least partly inside the range.
+    const first = segments.filter((s) => s.t1 > range.t0 && s.t0 < range.t1).sort((a, b) => a.t0 - b.t0)[0];
+    items.push({ at: first ? Math.min(first.t0, range.t0) : range.t0, order: 2, row: { kind: 'dozed_start', key: `dozed-${range.eid}`, range } });
+    items.push({ at: range.t1, order: 0, row: { kind: 'dozed_end', key: `awake-${range.eid}`, range } });
+  });
   return items.sort((a, b) => a.at - b.at || a.order - b.order).map((m) => m.row);
+}
+
+/** The first transcript segment of a dozed range, to scroll to when the range is chosen. */
+export function firstSegmentOf(range: Pick<DozedRange, 't0' | 't1'>, segments: readonly Segment[]): Segment | null {
+  return [...segments].sort((a, b) => a.t0 - b.t0).find((s) => s.t1 > range.t0 && s.t0 < range.t1) ?? null;
 }

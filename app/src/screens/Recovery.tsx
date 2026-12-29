@@ -31,7 +31,7 @@ function JobCard({ job, note }: { job: JobView; note: NoteListItem | undefined }
       icon="sparkle"
       aside={<Chip tone={failed ? (job.retry_at_utc ? 'warning' : 'error') : 'primary'}>{jobHeadline(job)}</Chip>}
     >
-      <p className="card__lead">{note ? `${formatDateTime(note.detected_utc, true)}에 감지한 이벤트` : `이벤트 ${job.eid}`}</p>
+      <p className="card__lead">{note ? `${formatDateTime(note.started_utc, true)}에 시작한 강의` : `세션 ${job.sid}`}</p>
 
       <ol className="job-steps" aria-label="복구 단계">
         {steps.map((step) => (
@@ -85,7 +85,7 @@ function JobCard({ job, note }: { job: JobView; note: NoteListItem | undefined }
             {copy?.fixKeyFirst ? `키를 수정한 뒤 ${resumeFrom} 단계부터 다시 시도` : `${resumeFrom} 단계부터 다시 시도`}
           </Button>
         )}
-        <RouteLink to={notePath(job.eid)}>원문·원음 보기</RouteLink>
+        <RouteLink to={notePath(job.sid)}>원문·원음 보기</RouteLink>
       </div>
     </Card>
   );
@@ -95,7 +95,7 @@ function JobCard({ job, note }: { job: JobView; note: NoteListItem | undefined }
 export function Recovery({ snapshot }: { snapshot: Snapshot }) {
   const api = useApi();
   const notes = useAsync(() => api.call('notes.list'), [jobsSignature(snapshot.jobs)]);
-  const byEid = new Map((notes.data ?? []).map((n) => [n.eid, n]));
+  const bySid = new Map((notes.data ?? []).map((n) => [n.sid, n]));
   const jobs = [...snapshot.jobs].sort((a, b) => Number(isActiveJob(b)) - Number(isActiveJob(a)) || b.updated_utc.localeCompare(a.updated_utc));
   const { backendAlive } = useStoreState();
   // Only claim that detection continues when it verifiably does.
@@ -125,7 +125,7 @@ export function Recovery({ snapshot }: { snapshot: Snapshot }) {
       ) : (
         <div className="stack">
           {jobs.map((job) => (
-            <JobCard key={job.jid} job={job} note={byEid.get(job.eid)} />
+            <JobCard key={job.jid} job={job} note={bySid.get(job.sid)} />
           ))}
         </div>
       )}

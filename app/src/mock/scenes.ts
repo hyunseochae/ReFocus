@@ -4,7 +4,7 @@
  */
 import type { JobView, RecordingPermission } from '../shared/contract';
 import type { MockState } from './backend';
-import { liveNoteParts, type MockNote } from './data';
+import { liveNoteParts, withDozed, type MockNote } from './data';
 
 export interface SceneHelpers {
   perf(): number;
@@ -59,7 +59,7 @@ function openSession(state: MockState, h: SceneHelpers, recording: RecordingPerm
     external_summary: recording === 'permitted' && external,
     pause_reason: null,
     event_count: record?.event_count ?? 0,
-    buffer_min: 10,
+    dozed: [],
   };
   state.phase = 'MONITORING';
   h.setDevicesForSession();
@@ -97,10 +97,10 @@ function pause(state: MockState, h: SceneHelpers, reason: 'user' | 'no_response'
   if (reason === 'sleep') state.notice = { code: 'paused_by_sleep', since_utc: new Date().toISOString() };
 }
 
-function job(jid: string, eid: string, over: Partial<JobView>): JobView {
+function job(jid: string, sid: string, over: Partial<JobView>): JobView {
   return {
     jid,
-    eid,
+    sid,
     phase: 'PENDING',
     failed_stage: null,
     attempt: 1,
@@ -113,30 +113,42 @@ function job(jid: string, eid: string, over: Partial<JobView>): JobView {
   };
 }
 
-function pendingNote(eid: string, title: string, minutesAgo: number, j: JobView, withTranscript: boolean): MockNote {
-  const detected = new Date(Date.now() - minutesAgo * 60_000);
-  const parts = liveNoteParts(eid);
+function pendingNote(sid: string, title: string, minutesAgo: number, j: JobView, withTranscript: boolean): MockNote {
+  const ended = new Date(Date.now() - minutesAgo * 60_000);
+  const parts = liveNoteParts(sid);
+  const dozed = [
+    {
+      eid: `ev-${sid}`,
+      t0: 20_000,
+      t1: 52_000,
+      detected_utc: new Date(ended.getTime() - 180_000).toISOString(),
+      closed_utc: new Date(ended.getTime() - 150_000).toISOString(),
+      reason: 'eye_closure' as const,
+      reaction: 'direct' as const,
+    },
+  ];
   return {
-    eid,
-    sid: 'ses-today',
+    sid,
     title,
-    detected_utc: detected.toISOString(),
+    started_utc: new Date(ended.getTime() - 205_000).toISOString(),
+    ended_utc: ended.toISOString(),
     duration_ms: 205_000,
     status: j.phase === 'FAILED' ? 'failed' : 'processing',
     variant: null,
     seen: true,
+    dozed_count: dozed.length,
     job: j,
     model: null,
     clip: {
-      cid: `clip-${eid}`,
+      cid: `clip-${sid}`,
       duration_ms: 205_000,
-      start_utc: new Date(detected.getTime() - 170_000).toISOString(),
-      detected_at_ms: 170_000,
+      start_utc: new Date(ended.getTime() - 205_000).toISOString(),
       gaps: [],
       partial: false,
       audio_url: '',
     },
-    segments: withTranscript ? parts.segments : [],
+    dozed,
+    segments: withTranscript ? withDozed(parts.segments, dozed) : [],
     note: null,
     hidden_count: 0,
     _speech: parts.speech,
@@ -213,10 +225,10 @@ export function applyScene(sceneParam: string, state: MockState, h: SceneHelpers
         break;
       case 'recovery': {
         openSession(state, h);
-        const j1 = job('job-r1', 'ev-r1', { phase: 'TRANSCRIBING' });
-        const j2 = job('job-r2', 'ev-r2', { phase: 'PENDING' });
-        const j3 = job('job-r3', 'ev-r3', { phase: 'FAILED', failed_stage: 'SUMMARIZING', error_code: 'summary_auth' });
-        const j4 = job('job-r4', 'ev-r4', {
+        const j1 = job('job-r1', 'ses-r1', { phase: 'TRANSCRIBING' });
+        const j2 = job('job-r2', 'ses-r2', { phase: 'PENDING' });
+        const j3 = job('job-r3', 'ses-r3', { phase: 'FAILED', failed_stage: 'SUMMARIZING', error_code: 'summary_auth' });
+        const j4 = job('job-r4', 'ses-r4', {
           phase: 'FAILED',
           failed_stage: 'SUMMARIZING',
           error_code: 'summary_rate_limited',
@@ -225,10 +237,10 @@ export function applyScene(sceneParam: string, state: MockState, h: SceneHelpers
         });
         state.jobs.push(j1, j2, j3, j4);
         state.notes.unshift(
-          pendingNote('ev-r1', '복구 중인 이벤트', 3, j1, false),
-          pendingNote('ev-r2', '복구 대기 중인 이벤트', 1, j2, false),
-          pendingNote('ev-r3', '이펙트 클린업과 경쟁 상태', 18, j3, true),
-          pendingNote('ev-r4', '이펙트 클린업과 경쟁 상태', 9, j4, true),
+          pendingNote('ses-r1', '처리 중인 강의', 3, j1, false),
+          pendingNote('ses-r2', '처리 대기 중인 강의', 1, j2, false),
+          pendingNote('ses-r3', '이펙트 클린업과 경쟁 상태', 18, j3, true),
+          pendingNote('ses-r4', '이펙트 클린업과 경쟁 상태', 9, j4, true),
         );
         state.errors.push({ code: 'summary_auth', since_utc: new Date(Date.now() - 17 * 60_000).toISOString(), detail: 'HTTP 401' });
         break;

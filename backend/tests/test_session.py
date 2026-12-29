@@ -3,11 +3,15 @@ T-01, T-02, T-03, T-04, T-14, T-18, T-19 (logic), T-20, T-21, T-23, T-24, T-32."
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 
+from refocus import views
 from refocus.alerts import ALERT_MESSAGE, PushResult
 from refocus.errors import ApiError
+from refocus.recording import file_sha256
 
 from conftest import EAR_CLOSED, counter_pcm
 
@@ -60,57 +64,59 @@ def test_t01_mic_failure_degrades_to_detection_only(rig):
     assert [e["code"] for e in snap["errors"]] == ["mic_disconnected"]
 
 
-def test_t02_pause_releases_devices_empties_ram_and_stops_the_clock(rig):
+def test_t02_pause_releases_devices_stops_the_clock_and_records_nothing(rig):
     rig.start()
     rig.run(10_000)
     snap = rig.orch.session_action(None, "pause")
     assert snap["phase"] == "PAUSED" and snap["session"]["ticking"] is False
     assert not rig.camera.is_open and not rig.mic.is_open
-    assert rig.orch.ring.retained_samples == 0
+    rec = rig.orch.session.recorder
+    assert rec.samples == 10_000 * 16 and snap["session"]["recorded_ms"] == 10_000  # kept, on disk
     before = rig.orch.snapshot()["session"]["active_ms"]
     assert before == 10_000
     # 30 s paused: frames and samples that still arrive are dropped, time does not accumulate.
     for _ in range(300):
         rig.clock.advance(100)
         rig.orch.on_audio(counter_pcm(0, 1600))
-        rig.close_eyes(0)
         from refocus.detection import Frame
 
         rig.orch.on_frame(Frame(t_ms=rig.clock.now_ms(), valid=True, ear=EAR_CLOSED, pitch_deg=0, yaw_deg=0))
         rig.orch.tick()
-    assert rig.orch.ring.retained_samples == 0
+    assert rec.samples == 10_000 * 16  # nothing is recorded during a pause
     assert rig.orch.snapshot()["session"]["active_ms"] == before
     assert rig.events() == []
 
 
-def test_t02_pause_with_open_event_keeps_partial_file_and_no_summary(rig):
+def test_t02_pause_with_open_event_ends_it_as_interrupted_and_processes_nothing_yet(rig):
     rig.start()
     eid = confirm(rig)
     rig.run(4_000, ear=EAR_CLOSED)
     rig.orch.session_action(None, "pause")
     ev = rig.events()[0]
     assert ev["eid"] == eid and ev["reaction"] == "interrupted"
-    clip = rig.clips()[0]
-    assert clip["partial"] == 1
-    assert rig.jobs() == []
+    # The session is not over: its one job comes when it stops, not at a pause.
+    assert rig.jobs() == [] and rig.clips()[0]["sealed"] == 0 and rig.executor.calls == []
 
 
-def test_t03_resume_opens_a_new_interval_and_an_empty_ring(rig):
+def test_t03_resume_opens_a_new_interval_and_continues_the_same_recording(rig):
     rig.start()
     rig.run(5_000)
     rig.orch.session_action(None, "pause")
     rig.clock.advance(60_000)
     rig.orch.tick()
-    snap = rig.orch.session_action(None, "resume")
+    snap = rig.resume()
     assert snap["phase"] == "MONITORING"
-    rig.begin_audio()
-    resumed_at = rig.clock.now_ms()
     eid = confirm(rig, pre_ms=2_000)
     rig.run(3_100)  # stable open eyes -> estimated awake
-    clip = rig.clips()[0]
-    session = rig.orch.session
-    assert clip["start_ms"] == session.rel(resumed_at)  # nothing from before the pause
-    assert np.array_equal(rig.wav_samples(clip)[:1000], counter_pcm(0, 1000))
+    sid = rig.orch.session.sid
+    rig.stop()
+    clip = rig.clip(sid)
+    # One file for the session. The minute's break is a gap at 5 s, not a minute of silence.
+    assert clip["start_ms"] == 0 and json.loads(clip["gaps"]) == [{"at_ms": 5_000, "duration_ms": 60_000}]
+    data = rig.wav_samples(clip)
+    assert data.size == clip["samples"] == (5_000 + 2_000 + 2_050 + 3_100) * 16
+    assert np.array_equal(data, counter_pcm(0, data.size))  # nothing lost or repeated across the pause
+    assert len(list(rig.paths.clips.iterdir())) == 1
     intervals = rig.db.all("SELECT * FROM interval ORDER BY begin_ms")
     assert len(intervals) == 2 and intervals[0]["end_ms"] == 5_000 and intervals[1]["begin_ms"] == 65_000
     assert rig.events()[0]["eid"] == eid
@@ -148,19 +154,22 @@ def test_t04_stop_finalises_the_record_and_releases_capture(rig):
     assert [i["duration_ms"] for i in detail["intervals"]] == [4_000, 6_000]
 
 
-def test_t04_stop_closes_an_open_event_as_interrupted_but_sealed_jobs_survive(rig):
+def test_t04_stop_closes_an_open_event_as_interrupted_and_queues_the_sessions_one_job(rig):
     rig.executor.hold = True
     rig.start()
     confirm(rig)
-    rig.run(3_100)  # awake -> sealed, job queued
+    rig.run(3_100)  # awake
+    assert rig.jobs() == []  # an event that ended does not start any processing
     rig.run(61_000)
     confirm(rig, pre_ms=0)
-    rig.orch.session_action(None, "stop")
+    sid = rig.orch.session.sid
+    rig.stop()
     events = rig.events()
     assert [e["reaction"] for e in events] == ["estimated", "interrupted"]
     jobs = rig.jobs()
-    assert len(jobs) == 1 and jobs[0]["eid"] == events[0]["eid"]
-    assert jobs[0]["phase"] == "TRANSCRIBING"  # independent of the session
+    assert len(jobs) == 1 and jobs[0]["sid"] == sid
+    assert jobs[0]["phase"] == "TRANSCRIBING"  # independent of the session that produced it
+    assert [r["reaction"] for r in views.note_detail(rig.db, sid)["dozed"]] == ["estimated", "interrupted"]
 
 
 # ----------------------------------------------------------------------------- events
@@ -344,14 +353,17 @@ def test_input_time_is_ignored_for_simulated_inputs(rig):
     assert rig.phase == "ALERTING"
 
 
-def test_t20_false_alarm_discards_event_material(rig):
+def test_t20_false_alarm_keeps_the_recording_and_is_not_a_dozed_range(rig):
     rig.start()
     eid = confirm(rig)
     rig.close_eyes(1_000)
     rig.orch.ack(eid, "false_alarm", "cmd-f")
     rig.run(1_000)
     assert rig.events()[0]["reaction"] == "false_alarm"
-    assert rig.clips() == [] and rig.jobs() == [] and list(rig.paths.clips.iterdir()) == []
+    sid = rig.orch.session.sid
+    rig.stop()
+    assert views.note_detail(rig.db, sid)["dozed"] == []
+    assert rig.clip(sid)["samples"] == (3_000 + 2_050 + 1_000 + 1_000) * 16  # the lecture itself is all there
 
 
 def test_t20_ack_is_idempotent_and_scoped_to_the_session(rig):
@@ -419,9 +431,11 @@ def test_t21_no_response_for_60s(rig):
     assert not rig.camera.is_open and not rig.mic.is_open  # capture released
     ev = rig.events()[0]
     assert ev["reaction"] is None and ev["closed_ms"] - ev["detected_ms"] == 60_000
+    # Paused, not stopped: the recording up to here stays open for a resume, nothing is processed.
     clip = rig.clips()[0]
-    assert clip["partial"] == 1 and clip["samples"] == (600 + 60) * RATE  # until +60 s only
-    assert rig.jobs() == []  # no automatic summary
+    assert clip["sealed"] == 0
+    assert rig.orch.session.recorder.samples == rig.orch.session.rel(detected + 60_000) * 16  # up to the pause
+    assert rig.jobs() == [] and rig.executor.calls == []
     pushes = len(rig.push.sent)
     assert pushes == 2
     # Until a manual resume: no events, no pushes.
@@ -439,79 +453,124 @@ def test_t21_no_response_for_60s(rig):
 
 
 # ----------------------------------------------------------------------------- clips
-def test_t24_confirm_10_20_ack_10_20_35_gives_635_seconds_from_10_10(rig):
+def test_t24_the_whole_session_is_sealed_sample_exact_when_it_stops(rig):
     rig.start()  # 10:00:00
-    start = rig.clock.now_ms()
     rig.run(20 * 60_000 - 2_200, step=200)
     rig.run(150)
     rig.close_eyes(2_050)  # closure seen from 10:19:58 -> confirmed at 10:20:00
     eid = rig.orch.event.eid
-    assert rig.orch.event.detected_ms - start == 20 * 60_000
     rig.close_eyes(35_000)
     rig.orch.ack(eid, "awake", "cmd")  # 10:20:35
-    rig.run(600)
-    clip = rig.clips()[0]
-    assert clip["samples"] == 635 * RATE and clip["partial"] == 0
-    assert clip["start_ms"] == 10 * 60_000  # 10:10:00
-    assert clip["detected_at_ms"] == 600_000
+    rig.run(25_000, step=200)
+    sid = rig.orch.session.sid
+    assert rig.clip(sid)["sealed"] == 0 and rig.jobs() == []
+    rig.stop()  # 10:21:00
+    clip = rig.clip(sid)
+    total = 21 * 60 * RATE
+    assert clip["samples"] == total and clip["sealed"] == 1 and clip["partial"] == 0
+    assert clip["start_ms"] == 0 and clip["gaps"] == "[]" and clip["bytes"] == 44 + total * 2
     data = rig.wav_samples(clip)
-    assert np.array_equal(data[:5], counter_pcm(600 * RATE, 5))
-    assert int(data[-1]) == (1_235 * RATE - 1) % 30000  # the sample at the confirmation time is excluded
-    assert clip["bytes"] == 44 + 635 * RATE * 2 and clip["gaps"] == "[]"
+    assert data.size == total and np.array_equal(data[:5], counter_pcm(0, 5))
+    assert int(data[-1]) == (total - 1) % 30000  # every sample from the first to the stop, none after it
+    assert file_sha256(rig.paths.clips / clip["path"]) == clip["sha256"]
+    assert [p.name for p in rig.paths.clips.iterdir()] == [clip["path"]]  # the .part is gone
     assert len(rig.jobs()) == 1
+    # The dozed range sits where it happened: 10:19:58 ~ 10:20:35.
+    (r,) = views.note_detail(rig.db, sid)["dozed"]
+    assert (r["t0"], r["t1"]) == (20 * 60_000 - 2_000, 20 * 60_000 + 35_000)
 
 
-def test_t23_deleting_the_next_event_leaves_the_first_file_playable(rig):
-    rig.executor.hold = True
+def test_t23_two_dozes_are_two_marks_on_the_one_recording(rig):
     rig.start()
-    rig.run(20 * 60_000 - 2_200, step=200)
-    rig.run(150)
-    rig.close_eyes(2_050)  # confirmed at 10:20:00
-    first = rig.orch.event.eid
+    first = confirm(rig)
     rig.orch.ack(first, "awake", "c1")
     rig.run(61_000, step=200)
     rig.close_eyes(2_050)
     second = rig.orch.event.eid
     rig.orch.ack(second, "awake", "c2")
     rig.run(600)
-    clips = {c["eid"]: c for c in rig.clips()}
-    assert clips[first]["start_ms"] == 600_000  # 10:20 confirmed, 10 min setting -> from 10:10
-    assert clips[second]["start_ms"] < clips[first]["start_ms"] + clips[first]["samples"] // 16  # overlap
-    rig.orch.delete("event", second)
-    assert not (rig.paths.clips / clips[second]["path"]).exists()
-    data = rig.wav_samples(clips[first])
-    assert data.size == clips[first]["samples"]
-    assert np.array_equal(data[:3], counter_pcm(600 * RATE, 3))
+    assert len(list(rig.paths.clips.iterdir())) == 1  # one file for the session, whatever happens in it
+    sid = rig.orch.session.sid
+    rig.stop()
+    assert len(rig.clips()) == 1 and len(rig.jobs()) == 1
+    marks = views.note_detail(rig.db, sid)["dozed"]
+    assert [m["eid"] for m in marks] == [first, second] and marks[0]["t1"] < marks[1]["t0"]
 
 
-def test_t24_revoking_recording_discards_the_open_file(rig):
+def test_t24_revoking_recording_removes_the_sessions_recording_at_once(rig):
     rig.start()
     eid = confirm(rig)
     rig.close_eyes(2_000)
+    assert len(list(rig.paths.clips.iterdir())) == 1 and len(rig.clips()) == 1
     snap = rig.orch.update_consent(recording="denied")
     assert snap["devices"]["mic"]["reason"] == "no_consent" and not rig.mic.is_open
-    assert rig.orch.ring.retained_samples == 0
+    assert snap["session"]["recorded_ms"] is None
+    assert rig.clips() == [] and list(rig.paths.clips.iterdir()) == []  # now, not at the end of the session
     rig.orch.ack(eid, "awake", "c")
     rig.run(1_000)
+    rig.stop()
     assert rig.clips() == [] and list(rig.paths.clips.iterdir()) == [] and rig.jobs() == []
     row = rig.db.one("SELECT * FROM consent WHERE permission = 'recording'")
     assert row["revoked_at"] is not None
 
 
-def test_t24_write_failure_is_reported_and_detection_continues(rig, monkeypatch):
-    import refocus.orchestrator as orch_mod
+def test_t24_permission_given_again_records_from_that_moment_only(rig):
+    rig.start()
+    rig.run(3_000)
+    rig.orch.update_consent(recording="denied")
+    rig.run(2_000)
+    rig.orch.update_consent(recording="permitted")
+    rig.begin_audio()
+    rig.run(4_000)
+    sid = rig.orch.session.sid
+    rig.stop()
+    clip = rig.clip(sid)
+    assert clip["start_ms"] == 5_000 and clip["samples"] == 4_000 * 16
+    assert np.array_equal(rig.wav_samples(clip), counter_pcm(0, 4_000 * 16))  # nothing from before the withdrawal
+    assert len(list(rig.paths.clips.iterdir())) == 1
 
-    def fail(path, audio):
+
+def test_t24_permission_but_no_sound_leaves_no_recording(rig):
+    rig.orch.start_session("permitted", False)  # the microphone never delivers a sample
+    rig.run(3_000, audio=False)
+    rig.stop()
+    assert rig.clips() == [] and list(rig.paths.clips.iterdir()) == [] and rig.jobs() == []
+
+
+def test_t24_a_failed_write_stops_the_recording_keeps_what_was_written_and_detection_continues(rig, monkeypatch):
+    rig.start()
+    rig.run(3_000)
+
+    def fail(pcm):
         raise OSError("disk error")
 
-    monkeypatch.setattr(orch_mod, "write_wav_atomic", fail)
-    rig.start()
-    eid = confirm(rig)
-    rig.orch.ack(eid, "awake", "c")
+    monkeypatch.setattr(rig.orch.session.recorder, "push", fail)
     rig.run(1_000)
     snap = rig.orch.snapshot()
     assert "clip_write_failed" in [e["code"] for e in snap["errors"]]
-    assert snap["phase"] == "MONITORING" and rig.clips() == [] and rig.jobs() == []
+    assert snap["devices"]["mic"]["reason"] == "write_failed" and not rig.mic.is_open
+    eid = confirm(rig, pre_ms=1_000)  # the camera path is unaffected
+    rig.orch.ack(eid, "awake", "c")
+    sid = rig.orch.session.sid
+    rig.stop()
+    clip = rig.clip(sid)
+    assert clip["sealed"] == 1 and clip["samples"] == 3_000 * 16  # what reached the disk is kept, and gets its note
+    assert len(rig.jobs()) == 1
+
+
+def test_t24_a_recording_that_cannot_be_sealed_is_reported_and_never_processed(rig, monkeypatch):
+    import refocus.orchestrator as orch_mod
+
+    def fail(part, final):
+        raise OSError("disk error")
+
+    monkeypatch.setattr(orch_mod, "seal_part", fail)
+    rig.start()
+    rig.run(3_000)
+    snap = rig.stop()
+    assert rig.orch.snapshot()["phase"] == "IDLE" and snap["session"] is None  # the session still ends
+    assert "clip_write_failed" in [e["code"] for e in rig.orch.snapshot()["errors"]]
+    assert rig.jobs() == [] and rig.clips()[0]["sealed"] == 0
 
 
 def test_mic_loss_during_an_event_is_a_gap_and_detection_continues(rig):
@@ -522,16 +581,16 @@ def test_mic_loss_during_an_event_is_a_gap_and_detection_continues(rig):
     assert rig.orch.snapshot()["devices"]["mic"]["state"] == "error"
     rig.close_eyes(4_000, audio=False)
     assert rig.phase == "ALERTING"  # the camera path is unaffected
-    rig.begin_audio()  # restored: a new continuous segment
+    rig.orch.on_audio_start(rig.clock.now_ms())  # restored: the same file continues
     rig.close_eyes(2_000)
     rig.orch.ack(eid, "awake", "c")
     rig.run(600)
-    clip = rig.clips()[0]
-    import json
-
+    sid = rig.orch.session.sid
+    rig.stop()
+    clip = rig.clip(sid)
     gaps = json.loads(clip["gaps"])
     assert len(gaps) == 1 and gaps[0]["duration_ms"] == 4_000 and gaps[0]["at_ms"] == 15_050
-    assert clip["samples"] == (15_050 + 2_000) * 16  # no silence was inserted
+    assert clip["samples"] == (15_050 + 2_000 + 600) * 16  # no silence was inserted
 
 
 def test_camera_loss_is_a_device_error_not_drowsiness(rig):
@@ -556,7 +615,7 @@ def test_t32_detection_only_three_minutes_no_mic_no_pcm_no_transfer(rig):
     rig.run(3_200)
     rig.run(55_000, step=200)
     assert rig.mic.opens == 0
-    assert rig.orch.ring.retained_samples == 0
+    assert rig.orch.session.recorder is None and rig.orch.snapshot()["session"]["recorded_ms"] is None
     assert list(rig.paths.clips.iterdir()) == [] and rig.clips() == []
     assert rig.jobs() == [] and rig.executor.calls == []
     assert rig.events()[0]["eid"] == eid and rig.push.sent  # alerts still work
@@ -614,15 +673,15 @@ def test_calibration_flow_saves_a_baseline_only_when_valid(rig):
     assert row["ear_open"] == pytest.approx(0.28) and row["pitch_deg"] == pytest.approx(3.0)
 
 
-def test_settings_validation_and_buffer_change(rig):
+def test_settings_validation(rig):
     with pytest.raises(ApiError):
-        rig.orch.update_settings({"buffer_min": 7})
+        rig.orch.update_settings({"buffer_min": 10})  # the ring buffer and its setting are gone (DEC-048)
     with pytest.raises(ApiError):
         rig.orch.update_settings({"retention_days": 2})
     with pytest.raises(ApiError):
         rig.orch.update_settings({"unknown": 1})
     rig.start()
-    rig.orch.update_settings({"buffer_min": 5, "sensitivity": "high"})
-    assert rig.orch.ring.window_min == 10  # applies at the next continuous capture
+    rig.orch.update_settings({"sensitivity": "high"})
     assert rig.orch.detector.sensitivity == "high"
+    assert "buffer_min" not in rig.orch.get_settings()
     assert rig.orch.get_settings()["prevent_sleep"] is False

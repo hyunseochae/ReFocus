@@ -2,7 +2,7 @@
  * Sample data for the browser preview (vite dev server without Electron).
  * Never bundled into the production build.
  */
-import type { EventRecord, JobView, NoteBody, NoteDetail, Segment, SessionDetail } from '../shared/contract';
+import type { DozedRange, EventRecord, JobView, NoteBody, NoteDetail, Segment, SessionDetail } from '../shared/contract';
 
 type SegSpec = [startSec: number, endSec: number, text: string, uncertain?: boolean];
 
@@ -13,7 +13,13 @@ function segments(prefix: string, specs: SegSpec[]): Segment[] {
     t1: t1 * 1000,
     text,
     flag: uncertain ? 'uncertain' : 'ok',
+    dozed: false,
   }));
+}
+
+/** Marks the segments spoken inside a dozed range, as the backend does (DEC-048). */
+export function withDozed(segs: Segment[], ranges: readonly DozedRange[]): Segment[] {
+  return segs.map((s) => ({ ...s, dozed: ranges.some((r) => s.t0 < r.t1 && s.t1 > r.t0) }));
 }
 
 function iso(base: Date, offsetMs: number): string {
@@ -126,6 +132,8 @@ const INDEX_SEGMENTS: SegSpec[] = [
 export interface MockNote extends NoteDetail {
   /** Segment spec retained so the synthetic audio can mark where speech is. */
   _speech: [number, number][];
+  /** The session's external-summary consent, read when its job reaches the summary. */
+  _summary?: boolean;
 }
 
 export interface Seed {
@@ -133,10 +141,10 @@ export interface Seed {
   sessions: SessionDetail[];
 }
 
-function job(jid: string, eid: string, base: Date, over: Partial<JobView> = {}): JobView {
+function job(jid: string, sid: string, base: Date, over: Partial<JobView> = {}): JobView {
   return {
     jid,
-    eid,
+    sid,
     phase: 'COMPLETED',
     failed_stage: null,
     attempt: 1,
@@ -149,8 +157,8 @@ function job(jid: string, eid: string, base: Date, over: Partial<JobView> = {}):
   };
 }
 
-function clip(cid: string, startUtc: string, durationMs: number, detectedAtMs: number, gaps: { at_ms: number; duration_ms: number }[], partial = false) {
-  return { cid, duration_ms: durationMs, start_utc: startUtc, detected_at_ms: detectedAtMs, gaps, partial, audio_url: '' };
+function clip(cid: string, startUtc: string, durationMs: number, gaps: { at_ms: number; duration_ms: number }[], partial = false) {
+  return { cid, duration_ms: durationMs, start_utc: startUtc, gaps, partial, audio_url: '' };
 }
 
 /** Builds sample notes and history anchored on `now`, so "today" always looks current. */
@@ -164,84 +172,86 @@ export function createSeed(now: Date): Seed {
   const d3 = new Date(today.getTime() - 6 * DAY);
   d3.setHours(10, 0, 0, 0);
 
-  // Today — event A (full note, unseen)
+  // One note per recorded session (DEC-048): the whole lecture, with the dozed ranges marked.
+  const dozed = (eid: string, t0: number, t1: number, detected: string, closed: string, over: Partial<DozedRange> = {}): DozedRange => ({
+    eid,
+    t0,
+    t1,
+    detected_utc: detected,
+    closed_utc: closed,
+    reason: 'eye_closure',
+    reaction: 'direct',
+    ...over,
+  });
+
+  // Today — full note, unseen. Dozed once, about five minutes in.
   const aDetected = iso(today, 50 * MIN);
-  const a = segments('ev-a', EFFECT_SEGMENTS);
+  const dozedA = [dozed('ev-a', 308_000, 372_000, aDetected, iso(today, 50 * MIN + 35_000))];
   const noteA: MockNote = {
-    eid: 'ev-a',
     sid: 'ses-today',
     title: 'useEffect 의존성 배열과 클린업',
-    detected_utc: aDetected,
+    started_utc: iso(today, 0),
+    ended_utc: iso(today, 68 * MIN),
     duration_ms: 635_000,
     status: 'ready',
     variant: 'full',
     seen: false,
+    dozed_count: dozedA.length,
     job: null,
     model: 'gpt-6.1-terra',
-    clip: clip('clip-a', iso(today, 40 * MIN), 635_000, 600_000, [{ at_ms: 251_000, duration_ms: 3200 }]),
-    segments: a,
+    clip: clip('clip-a', iso(today, 0), 635_000, [{ at_ms: 251_000, duration_ms: 3200 }]),
+    dozed: dozedA,
+    segments: withDozed(segments('ev-a', EFFECT_SEGMENTS), dozedA),
     note: effectNote('ev-a'),
     hidden_count: 1,
     _speech: EFFECT_SEGMENTS.map(([t0, t1]) => [t0, t1]),
   };
 
-  // Yesterday — event B (full, seen), C (no response → partial), D (false alarm, nothing kept)
+  // Yesterday — full note, seen. Two dozed ranges; a third event was answered "false alarm" and is not marked.
   const bDetected = iso(d1, 62 * MIN);
+  const cDetected = iso(d1, 131 * MIN);
+  const dozedB = [
+    dozed('ev-b', 96_000, 131_000, bDetected, iso(d1, 62 * MIN + 32_000), { reason: 'nod_pattern', reaction: 'estimated' }),
+    dozed('ev-c', 300_000, 362_000, cDetected, iso(d1, 132 * MIN), { reaction: null }),
+  ];
   const noteB: MockNote = {
-    eid: 'ev-b',
     sid: 'ses-d1',
     title: 'HTTP 캐시와 ETag 재검증',
-    detected_utc: bDetected,
+    started_utc: iso(d1, 0),
+    ended_utc: iso(d1, 170 * MIN),
     duration_ms: 412_000,
     status: 'ready',
     variant: 'full',
     seen: true,
+    dozed_count: dozedB.length,
     job: null,
     model: 'gpt-6.1-terra',
-    clip: clip('clip-b', iso(d1, 62 * MIN - 380_000), 412_000, 380_000, []),
-    segments: segments('ev-b', CACHE_SEGMENTS),
+    clip: clip('clip-b', iso(d1, 0), 412_000, [{ at_ms: 296_000, duration_ms: 18 * MIN }]),
+    dozed: dozedB,
+    segments: withDozed(segments('ev-b', CACHE_SEGMENTS), dozedB),
     note: cacheNote('ev-b'),
     hidden_count: 0,
     _speech: CACHE_SEGMENTS.map(([t0, t1]) => [t0, t1]),
   };
-  const cDetected = iso(d1, 131 * MIN);
-  const noteC: MockNote = {
-    eid: 'ev-c',
-    sid: 'ses-d1',
-    title: '11:11 이벤트 (부분 녹음)',
-    detected_utc: cDetected,
-    duration_ms: 660_000,
-    status: 'partial',
-    variant: null,
-    seen: true,
-    job: null,
-    model: null,
-    clip: clip('clip-c', iso(d1, 121 * MIN), 660_000, 600_000, [], true),
-    segments: [],
-    note: null,
-    hidden_count: 0,
-    _speech: [
-      [20, 80],
-      [120, 300],
-      [340, 560],
-    ],
-  };
 
-  // Four days ago — event E (recording permitted, no external consent → transcript only)
+  // Four days ago — recording permitted, no external consent → transcript only.
   const eDetected = iso(d2, 44 * MIN);
+  const dozedE = [dozed('ev-e', 64_000, 90_000, eDetected, iso(d2, 44 * MIN + 13_000))];
   const noteE: MockNote = {
-    eid: 'ev-e',
     sid: 'ses-d2',
     title: '데이터베이스 인덱스 기초',
-    detected_utc: eDetected,
+    started_utc: iso(d2, 0),
+    ended_utc: iso(d2, 95 * MIN),
     duration_ms: 163_000,
     status: 'ready',
     variant: 'transcript_only',
     seen: true,
+    dozed_count: dozedE.length,
     job: null,
     model: null,
-    clip: clip('clip-e', iso(d2, 44 * MIN - 150_000), 163_000, 150_000, []),
-    segments: segments('ev-e', INDEX_SEGMENTS),
+    clip: clip('clip-e', iso(d2, 0), 163_000, []),
+    dozed: dozedE,
+    segments: withDozed(segments('ev-e', INDEX_SEGMENTS), dozedE),
     note: null,
     hidden_count: 0,
     _speech: INDEX_SEGMENTS.map(([t0, t1]) => [t0, t1]),
@@ -253,9 +263,6 @@ export function createSeed(now: Date): Seed {
     reaction: 'direct',
     awake_ms: null,
     alerts: [],
-    clip: null,
-    job: null,
-    has_note: false,
     incomplete: false,
     observations: 0,
     ...over,
@@ -270,6 +277,9 @@ export function createSeed(now: Date): Seed {
       active_ms: 61 * MIN + 12_000,
       event_count: 1,
       recording: 'permitted',
+      has_note: true,
+      clip: { cid: 'clip-a', duration_ms: 635_000, partial: false },
+      job: job('job-a', 'ses-today', new Date(today.getTime() + 70 * MIN)),
       intervals: [
         { begin_utc: iso(today, 0), end_utc: iso(today, 30 * MIN), duration_ms: 30 * MIN },
         { begin_utc: iso(today, 36 * MIN + 48_000), end_utc: iso(today, 68 * MIN), duration_ms: 31 * MIN + 12_000 },
@@ -286,9 +296,6 @@ export function createSeed(now: Date): Seed {
             { stage: 'mobile_2', attempted_utc: iso(today, 50 * MIN + 10_000), provider_status: '200' },
             { stage: 'pc', attempted_utc: iso(today, 50 * MIN + 20_000), provider_status: 'shown' },
           ],
-          clip: { cid: 'clip-a', duration_ms: 635_000, partial: false },
-          job: job('job-a', 'ev-a', new Date(today.getTime() + 52 * MIN)),
-          has_note: true,
           observations: 1,
         }),
       ],
@@ -301,6 +308,9 @@ export function createSeed(now: Date): Seed {
       active_ms: 152 * MIN,
       event_count: 3,
       recording: 'permitted',
+      has_note: true,
+      clip: { cid: 'clip-b', duration_ms: 412_000, partial: false },
+      job: job('job-b', 'ses-d1', new Date(d1.getTime() + 172 * MIN)),
       intervals: [
         { begin_utc: iso(d1, 0), end_utc: iso(d1, 132 * MIN), duration_ms: 132 * MIN },
         { begin_utc: iso(d1, 150 * MIN), end_utc: iso(d1, 170 * MIN), duration_ms: 20 * MIN },
@@ -318,9 +328,6 @@ export function createSeed(now: Date): Seed {
             { stage: 'mobile_2', attempted_utc: iso(d1, 62 * MIN + 10_000), provider_status: '200' },
             { stage: 'pc', attempted_utc: iso(d1, 62 * MIN + 20_000), provider_status: 'shown' },
           ],
-          clip: { cid: 'clip-b', duration_ms: 412_000, partial: false },
-          job: job('job-b', 'ev-b', new Date(d1.getTime() + 64 * MIN)),
-          has_note: true,
         }),
         rec({
           eid: 'ev-d',
@@ -345,7 +352,6 @@ export function createSeed(now: Date): Seed {
             { stage: 'mobile_2', attempted_utc: iso(d1, 131 * MIN + 10_000), provider_status: '200' },
             { stage: 'pc', attempted_utc: iso(d1, 131 * MIN + 20_000), provider_status: 'shown' },
           ],
-          clip: { cid: 'clip-c', duration_ms: 660_000, partial: true },
         }),
       ],
     },
@@ -357,6 +363,9 @@ export function createSeed(now: Date): Seed {
       active_ms: 95 * MIN,
       event_count: 1,
       recording: 'permitted',
+      has_note: true,
+      clip: { cid: 'clip-e', duration_ms: 163_000, partial: false },
+      job: job('job-e', 'ses-d2', new Date(d2.getTime() + 97 * MIN), { variant: 'transcript_only' }),
       intervals: [{ begin_utc: iso(d2, 0), end_utc: iso(d2, 95 * MIN), duration_ms: 95 * MIN }],
       events: [
         rec({
@@ -370,9 +379,6 @@ export function createSeed(now: Date): Seed {
             { stage: 'mobile_2', attempted_utc: iso(d2, 44 * MIN + 10_000), provider_status: 'held' },
             { stage: 'pc', attempted_utc: null, provider_status: 'cancelled' },
           ],
-          clip: { cid: 'clip-e', duration_ms: 163_000, partial: false },
-          job: job('job-e', 'ev-e', new Date(d2.getTime() + 46 * MIN), { variant: 'transcript_only' }),
-          has_note: true,
         }),
       ],
     },
@@ -384,6 +390,9 @@ export function createSeed(now: Date): Seed {
       active_ms: 48 * MIN,
       event_count: 1,
       recording: 'unknown',
+      has_note: false,
+      clip: null,
+      job: null,
       intervals: [{ begin_utc: iso(d3, 0), end_utc: iso(d3, 48 * MIN), duration_ms: 48 * MIN }],
       events: [
         rec({
@@ -399,11 +408,12 @@ export function createSeed(now: Date): Seed {
     },
   ];
 
-  return { notes: [noteA, noteB, noteC, noteE], sessions };
+  return { notes: [noteA, noteB, noteE], sessions };
 }
 
 /** Transcript used for notes created during an interactive mock session. */
-export function liveNoteParts(eid: string): { segments: Segment[]; note: NoteBody; speech: [number, number][] } {
+export function liveNoteParts(key: string): { segments: Segment[]; note: NoteBody; speech: [number, number][] } {
+  const eid = key;
   const specs = EFFECT_SEGMENTS.slice(12, 19).map(([t0, t1, text, u]): SegSpec => [t0 - 308, t1 - 308, text, u]);
   const segs = segments(eid, specs);
   const s = (n: number) => `${eid}-s${String(n).padStart(2, '0')}`;

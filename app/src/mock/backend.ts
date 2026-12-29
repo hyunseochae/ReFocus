@@ -10,8 +10,8 @@ import type {
   Bridge,
   BridgeError,
   BridgeEvents,
-  BufferMinutes,
   CalibrationView,
+  DozedRange,
   CommandName,
   Commands,
   DetectionView,
@@ -36,7 +36,7 @@ import type {
 } from '../shared/contract';
 import { CONTRACT_VERSION } from '../shared/contract';
 import { mockAudioUrl } from './audio';
-import { createSeed, liveNoteParts, type MockNote } from './data';
+import { createSeed, liveNoteParts, type MockNote, withDozed } from './data';
 import { applyScene } from './scenes';
 
 export interface MockSession {
@@ -49,7 +49,8 @@ export interface MockSession {
   external_summary: boolean;
   pause_reason: SessionView['pause_reason'];
   event_count: number;
-  buffer_min: BufferMinutes;
+  /** Where the user dozed so far, as positions in the session's recording (DEC-048). */
+  dozed: DozedRange[];
 }
 
 export interface MockEvent {
@@ -185,7 +186,6 @@ export function createMockBridge(opts: MockOptions): Bridge {
     notice: null,
     errors: [],
     settings: {
-      buffer_min: 10,
       sensitivity: 'standard',
       retention_days: 7,
       prevent_sleep: false,
@@ -193,6 +193,7 @@ export function createMockBridge(opts: MockOptions): Bridge {
       mic_id: null,
       summary_model: 'gpt-6.1-terra',
       monthly_budget_usd: 3,
+      lcd_flip: false,
     },
     secrets: { pushover_user_key: 'u1mockmockmock3fK2', pushover_app_token: 'a1mockmockmock9QxT', openai_api_key: 'sk-mockmockmockW7pd' },
     notes: seed.notes,
@@ -230,7 +231,7 @@ export function createMockBridge(opts: MockOptions): Bridge {
             external_summary: s.external_summary,
             pause_reason: s.pause_reason,
             event_count: s.event_count,
-            buffer_min: s.buffer_min,
+            recorded_ms: s.recording === 'permitted' ? Math.round(activeMs(s)) : null,
           }
         : null,
       devices: { camera: { ...state.camera }, mic: { ...state.mic } },
@@ -390,46 +391,28 @@ export function createMockBridge(opts: MockOptions): Bridge {
           provider_status: st === 'requested' ? '200' : st === 'scheduled' ? 'cancelled' : st,
         };
       }),
-      clip: null,
-      job: null,
-      has_note: false,
       incomplete: false,
       observations: 0,
     };
-    const keepAudio = s.recording === 'permitted' && reaction !== 'false_alarm';
-    const confirmed = reaction === 'direct' || reaction === 'estimated';
-    const durationMs = 170_000 + Math.round(elapsed);
-
-    if (keepAudio) {
-      const cid = uid('clip');
-      record.clip = { cid, duration_ms: durationMs, partial: !confirmed };
-      const parts = liveNoteParts(e.eid);
-      const note: MockNote = {
+    // An event owns no audio: it is a mark on the session's one recording.
+    if (s.recording === 'permitted' && reaction !== 'false_alarm') {
+      const pos = Math.round(activeMs(s));
+      s.dozed.push({
         eid: e.eid,
-        sid: s.sid,
-        title: confirmed ? '복구 중인 이벤트' : '부분 녹음 이벤트',
+        t0: Math.max(0, pos - Math.round(elapsed) - 2000),
+        t1: pos,
         detected_utc: record.detected_utc,
-        duration_ms: durationMs,
-        status: confirmed ? 'processing' : 'partial',
-        variant: null,
-        seen: !confirmed,
-        job: null,
-        model: null,
-        clip: { cid, duration_ms: durationMs, start_utc: new Date(e.detected.getTime() - 170_000).toISOString(), detected_at_ms: 170_000, gaps: [], partial: !confirmed, audio_url: '' },
-        segments: [],
-        note: null,
-        hidden_count: 0,
-        _speech: parts.speech,
-      };
-      state.notes.unshift(note);
-      if (confirmed) startJob(note, record);
+        closed_utc: record.closed_utc,
+        reason: e.reason,
+        reaction,
+      });
     }
 
     sessionDetail(s.sid)?.events.push(record);
     state.event = null;
     state.detection = { level: 'normal', face: 'ok', hold: null };
     if (reaction === null) {
-      // +60 s without a reaction: dismiss, keep the partial clip, pause, recommend rest.
+      // +60 s without a reaction: dismiss, pause, recommend rest.
       closeInterval(s);
       s.pause_reason = 'no_response';
       state.phase = 'PAUSED';
@@ -444,10 +427,45 @@ export function createMockBridge(opts: MockOptions): Bridge {
 
   /* ── recovery jobs ── */
 
-  function startJob(note: MockNote, record: EventRecord | null): void {
+  /** Session stopped: its whole recording becomes one note, made by one job. */
+  function sealSession(s: MockSession, detail: SessionDetail | undefined): void {
+    if (s.recording !== 'permitted') return;
+    const parts = liveNoteParts(s.sid);
+    const lastSpeech = parts.segments.reduce((max, seg) => Math.max(max, seg.t1), 0);
+    const durationMs = Math.max(Math.round(activeMs(s)), lastSpeech + 5000);
+    const cid = uid('clip');
+    const note: MockNote = {
+      sid: s.sid,
+      title: '처리 중인 강의',
+      started_utc: s.started.toISOString(),
+      ended_utc: new Date().toISOString(),
+      duration_ms: durationMs,
+      status: 'processing',
+      variant: null,
+      seen: true,
+      dozed_count: s.dozed.length,
+      job: null,
+      model: null,
+      clip: { cid, duration_ms: durationMs, start_utc: s.started.toISOString(), gaps: [], partial: false, audio_url: '' },
+      dozed: s.dozed.map((r) => ({ ...r })),
+      segments: [],
+      note: null,
+      hidden_count: 0,
+      _speech: parts.speech,
+      _summary: s.external_summary,
+    };
+    state.notes.unshift(note);
+    if (detail) {
+      detail.has_note = true;
+      detail.clip = { cid, duration_ms: durationMs, partial: false };
+    }
+    startJob(note, detail);
+  }
+
+  function startJob(note: MockNote, detail: SessionDetail | undefined): void {
     const job: JobView = {
       jid: uid('job'),
-      eid: note.eid,
+      sid: note.sid,
       phase: 'PENDING',
       failed_stage: null,
       attempt: 1,
@@ -459,20 +477,20 @@ export function createMockBridge(opts: MockOptions): Bridge {
     };
     state.jobs.push(job);
     note.job = job;
-    if (record) record.job = job;
+    if (detail) detail.job = job;
     runJob(job, 'TRANSCRIBING');
   }
 
   function runJob(job: JobView, from: 'TRANSCRIBING' | 'SUMMARIZING'): void {
-    const note = state.notes.find((n) => n.eid === job.eid);
+    const note = state.notes.find((n) => n.sid === job.sid);
     const touch = (patch: Partial<JobView>) => {
       Object.assign(job, patch, { updated_utc: new Date().toISOString() });
       commit();
     };
     const finish = (variant: 'full' | 'transcript_only') => {
-      const parts = liveNoteParts(job.eid);
+      const parts = liveNoteParts(job.sid);
       if (note) {
-        note.segments = parts.segments;
+        note.segments = withDozed(parts.segments, note.dozed);
         note.note = variant === 'full' ? parts.note : null;
         note.model = variant === 'full' ? state.settings.summary_model : null;
         note.variant = variant;
@@ -483,16 +501,16 @@ export function createMockBridge(opts: MockOptions): Bridge {
       }
       state.jobs = state.jobs.filter((j) => j.jid !== job.jid);
       Object.assign(job, { phase: 'COMPLETED', variant, updated_utc: new Date().toISOString() });
-      for (const s of state.sessions) for (const ev of s.events) if (ev.eid === job.eid) ev.has_note = true;
+      for (const s of state.sessions) if (s.sid === job.sid) s.job = { ...job, phase: 'COMPLETED', variant };
       commit();
     };
     const summarize = () => {
       // Consent is re-checked right before sending (FR-27).
-      const consent = state.session ? state.session.external_summary : true;
+      const consent = note?._summary ?? true;
       if (!consent) return finish('transcript_only');
       if (!state.setup.openai_configured) {
         if (note) {
-          note.segments = liveNoteParts(job.eid).segments;
+          note.segments = withDozed(liveNoteParts(job.sid).segments, note.dozed);
           note.status = 'failed';
         }
         return touch({ phase: 'FAILED', failed_stage: 'SUMMARIZING', error_code: 'summary_auth' });
@@ -588,7 +606,7 @@ export function createMockBridge(opts: MockOptions): Bridge {
         external_summary: recording === 'permitted' && external_summary,
         pause_reason: null,
         event_count: 0,
-        buffer_min: state.settings.buffer_min,
+        dozed: [],
       };
       state.session = s;
       state.sessions.unshift({
@@ -599,6 +617,9 @@ export function createMockBridge(opts: MockOptions): Bridge {
         active_ms: 0,
         event_count: 0,
         recording,
+        has_note: false,
+        clip: null,
+        job: null,
         intervals: [],
         events: [],
       });
@@ -626,7 +647,6 @@ export function createMockBridge(opts: MockOptions): Bridge {
         if (s.openedAt !== null) reject(409, 'invalid_state');
         if (state.cameraGone) reject(409, 'camera_unavailable');
         s.pause_reason = null;
-        s.buffer_min = state.settings.buffer_min; // a new continuous capture picks up the setting
         openInterval(s);
         state.phase = 'MONITORING';
         state.notice = null;
@@ -643,6 +663,7 @@ export function createMockBridge(opts: MockOptions): Bridge {
         d.status = 'stopped';
         d.ended_utc = new Date().toISOString();
       }
+      sealSession(s, d);
       state.session = null;
       state.phase = 'IDLE';
       state.notice = null;
@@ -827,18 +848,18 @@ export function createMockBridge(opts: MockOptions): Bridge {
     },
 
     'notes.list': () => state.notes.map(toListItem),
-    'notes.get': ({ eid }) => {
-      const n = state.notes.find((x) => x.eid === eid);
+    'notes.get': ({ sid }) => {
+      const n = state.notes.find((x) => x.sid === sid);
       if (!n) reject(404, 'not_found');
-      const { _speech, ...detail } = n;
+      const { _speech, _summary: _consent, ...detail } = n;
       return {
         ...detail,
         job: n.job ? { ...n.job } : null,
         clip: n.clip ? { ...n.clip, audio_url: mockAudioUrl(n.clip.cid, n.clip.duration_ms, _speech) } : null,
       };
     },
-    'notes.mark_seen': ({ eid }) => {
-      const n = state.notes.find((x) => x.eid === eid);
+    'notes.mark_seen': ({ sid }) => {
+      const n = state.notes.find((x) => x.sid === sid);
       if (n && !n.seen) {
         n.seen = true;
         commit();
@@ -851,7 +872,7 @@ export function createMockBridge(opts: MockOptions): Bridge {
       if (job.phase !== 'FAILED') reject(409, 'job_in_progress');
       const from = job.failed_stage === 'SUMMARIZING' ? 'SUMMARIZING' : 'TRANSCRIBING';
       Object.assign(job, { phase: 'PENDING', attempt: job.attempt + 1, revision: job.revision + 1, error_code: null, retry_at_utc: null, failed_stage: null });
-      const note = state.notes.find((n) => n.eid === job.eid);
+      const note = state.notes.find((n) => n.sid === job.sid);
       if (note) note.status = 'processing';
       commit();
       runJob(job, from);
@@ -860,7 +881,7 @@ export function createMockBridge(opts: MockOptions): Bridge {
 
     'history.list': () => {
       syncSessionRecord();
-      return state.sessions.map(({ intervals: _i, events: _e, ...item }) => ({ ...item }));
+      return state.sessions.map(({ intervals: _i, events: _e, clip: _c, job: _j, ...item }) => ({ ...item }));
     },
     'history.get': ({ sid }) => {
       syncSessionRecord();
@@ -870,23 +891,20 @@ export function createMockBridge(opts: MockOptions): Bridge {
     },
 
     'data.delete': (scope) => {
-      if (scope.scope === 'event') {
-        state.notes = state.notes.filter((n) => n.eid !== scope.eid);
-        state.jobs = state.jobs.filter((j) => j.eid !== scope.eid);
-        for (const s of state.sessions) {
-          for (const ev of s.events) {
-            if (ev.eid === scope.eid) {
-              ev.clip = null;
-              ev.job = null;
-              ev.has_note = false;
-            }
-          }
+      if (scope.scope === 'note') {
+        // The recording, transcript and note go; the session's history record stays.
+        state.notes = state.notes.filter((n) => n.sid !== scope.sid);
+        state.jobs = state.jobs.filter((j) => j.sid !== scope.sid);
+        const d = sessionDetail(scope.sid);
+        if (d) {
+          d.has_note = false;
+          d.clip = null;
+          d.job = null;
         }
       } else if (scope.scope === 'session') {
-        const eids = new Set(sessionDetail(scope.sid)?.events.map((e) => e.eid) ?? []);
         state.sessions = state.sessions.filter((s) => s.sid !== scope.sid);
-        state.notes = state.notes.filter((n) => !eids.has(n.eid));
-        state.jobs = state.jobs.filter((j) => !eids.has(j.eid));
+        state.notes = state.notes.filter((n) => n.sid !== scope.sid);
+        state.jobs = state.jobs.filter((j) => j.sid !== scope.sid);
       } else {
         state.sessions = [];
         state.notes = [];
@@ -982,14 +1000,15 @@ export function createMockBridge(opts: MockOptions): Bridge {
 
   function toListItem(n: MockNote): NoteListItem {
     return {
-      eid: n.eid,
       sid: n.sid,
       title: n.title,
-      detected_utc: n.detected_utc,
+      started_utc: n.started_utc,
+      ended_utc: n.ended_utc,
       duration_ms: n.duration_ms,
       status: n.status,
       variant: n.variant,
       seen: n.seen,
+      dozed_count: n.dozed.length,
       job: n.job ? { ...n.job } : null,
     };
   }

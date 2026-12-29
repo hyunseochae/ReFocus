@@ -1,11 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { NoteDetail as NoteDetailData, Snapshot } from '../shared/contract';
+import type { NoteDetail as NoteDetailData, Settings as SettingsData, Snapshot } from '../shared/contract';
 import { callsOf, makeBridge, makeSnapshot, renderWithBridge } from '../test/helpers';
 import { Dashboard } from './Dashboard';
 import { AwakeValue } from './History';
 import { NoteDetail } from './NoteDetail';
 import { KEY_GUARD, OverlayApp } from './Overlay';
+import { Settings } from './Settings';
 
 const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 
@@ -39,7 +40,6 @@ describe('S04 start', () => {
   it('opens exactly one session on a double click and defaults to detection-only', async () => {
     let resolve: (s: Snapshot) => void = () => undefined;
     const bridge = makeBridge({
-      'settings.get': () => ({ buffer_min: 10 }),
       'session.start': () => new Promise<Snapshot>((r) => (resolve = r)),
     });
     const snapshot = makeSnapshot();
@@ -57,7 +57,6 @@ describe('S04 start', () => {
 
   it('keeps external summary off unless recording is permitted and the toggle is turned on', async () => {
     const bridge = makeBridge({
-      'settings.get': () => ({ buffer_min: 10 }),
       'session.start': () => makeSnapshot({ seq: 2 }),
     });
     const snapshot = makeSnapshot();
@@ -84,7 +83,7 @@ describe('S04 start', () => {
   });
 
   it('goes to calibration instead of starting when there is no baseline', async () => {
-    const bridge = makeBridge({ 'settings.get': () => ({ buffer_min: 10 }) });
+    const bridge = makeBridge();
     const snapshot = makeSnapshot({ calibration: { ...makeSnapshot().calibration, has_baseline: false } });
     renderWithBridge(<Dashboard snapshot={snapshot} />, bridge, snapshot);
 
@@ -107,7 +106,7 @@ describe('S05 in progress', () => {
     external_summary: false,
     pause_reason: null,
     event_count: 0,
-    buffer_min: 10 as const,
+    recorded_ms: 60_000,
   };
   const live = {
     camera: { state: 'on' as const, name: 'cam', reason: null },
@@ -160,7 +159,7 @@ describe('S09 overlay', () => {
         external_summary: false,
         pause_reason: null,
         event_count: 1,
-        buffer_min: 10,
+        recorded_ms: 1000,
       },
       event: {
         eid: 'ev-1',
@@ -249,20 +248,23 @@ describe('S09 overlay', () => {
 
 describe('S12 evidence navigation', () => {
   const detail: NoteDetailData = {
-    eid: 'ev-1',
     sid: 's1',
     title: '노트',
-    detected_utc: '2026-12-09T05:00:00.000Z',
+    started_utc: '2026-12-09T04:58:00.000Z',
+    ended_utc: '2026-12-09T05:00:03.000Z',
     duration_ms: 120_000,
     status: 'ready',
     variant: 'full',
     seen: false,
+    dozed_count: 1,
     job: null,
     model: 'm',
-    clip: { cid: 'c1', duration_ms: 120_000, start_utc: '2026-12-09T04:58:00.000Z', detected_at_ms: 100_000, gaps: [{ at_ms: 50_000, duration_ms: 3_000 }], partial: false, audio_url: 'refocus-media://clip/c1' },
+    clip: { cid: 'c1', duration_ms: 120_000, start_utc: '2026-12-09T04:58:00.000Z', gaps: [{ at_ms: 50_000, duration_ms: 3_000 }], partial: false, audio_url: 'refocus-media://clip/c1' },
+    // The user dozed from 01:10 to 01:40 of the recording: segment b was spoken then.
+    dozed: [{ eid: 'ev-1', t0: 70_000, t1: 100_000, detected_utc: '2026-12-09T04:59:15.000Z', closed_utc: '2026-12-09T04:59:43.000Z', reason: 'eye_closure', reaction: 'direct' }],
     segments: [
-      { seg_id: 'a', t0: 4_000, t1: 19_000, text: '첫 번째 발화', flag: 'ok' },
-      { seg_id: 'b', t0: 72_000, t1: 94_000, text: '두 번째 발화', flag: 'uncertain' },
+      { seg_id: 'a', t0: 4_000, t1: 19_000, text: '첫 번째 발화', flag: 'ok', dozed: false },
+      { seg_id: 'b', t0: 72_000, t1: 94_000, text: '두 번째 발화', flag: 'uncertain', dozed: true },
     ],
     note: {
       topic: { text: '주제 문장', evidence: ['a'] },
@@ -297,19 +299,26 @@ describe('S12 evidence navigation', () => {
   it('moves the transcript highlight and the audio position together and marks the note seen', async () => {
     const bridge = makeBridge({ 'notes.get': () => detail, 'notes.mark_seen': () => ({ ok: true }) });
     const snapshot = makeSnapshot();
-    renderWithBridge(<NoteDetail eid="ev-1" snapshot={snapshot} />, bridge, snapshot);
+    renderWithBridge(<NoteDetail sid="s1" snapshot={snapshot} />, bridge, snapshot);
     await waitFor(() => expect(screen.getByText('요약 문장')).toBeTruthy());
 
-    expect(callsOf(bridge, 'notes.mark_seen')).toEqual([{ eid: 'ev-1' }]);
+    expect(callsOf(bridge, 'notes.mark_seen')).toEqual([{ sid: 's1' }]);
     // the unknown evidence id produced no chip; hidden items are announced
     expect(screen.getAllByRole('button', { name: /근거 구간/ })).toHaveLength(2);
     expect(screen.getByText(/근거를 확인할 수 없는 항목 2개는 숨겼습니다/)).toBeTruthy();
-    // uncertain segment and gap are labelled, the detection point is marked
+    // uncertain segment and gap are labelled; where the user dozed is marked from its start to its end
     expect(screen.getByText('인식 불확실')).toBeTruthy();
-    expect(screen.getByText(/음성 누락 약 3초/)).toBeTruthy();
-    expect(screen.getByText(/졸음 징후 감지 지점 · 01:40/)).toBeTruthy();
+    expect(screen.getByText(/녹음 없음 약 3초/)).toBeTruthy();
+    expect(screen.getByText(/여기서부터 졸았던 구간 · 01:10 ~ 01:40/)).toBeTruthy();
+    expect(screen.getByText(/깨어난 것 확인 · 01:40/)).toBeTruthy();
+    // the words spoken then, and the summary sentence that rests on them, both carry the mark
+    const dozedRow = screen.getByText('두 번째 발화').closest('li');
+    expect(dozedRow?.className).toContain('segment--dozed');
+    expect(screen.getByText('첫 번째 발화').closest('li')?.className).not.toContain('segment--dozed');
+    expect(screen.getByText('요약 문장').closest('li')?.className).toContain('cited--dozed');
+    expect(screen.getByText('주제 문장').closest('.note-topic')?.querySelector('.cited__dozed')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: '근거 구간 01:12로 이동해 원음 재생' }));
+    fireEvent.click(screen.getByRole('button', { name: '근거 구간 01:12 (졸았던 구간)로 이동해 원음 재생' }));
     expect(currentTime).toBe(72);
     expect(play).toHaveBeenCalledTimes(1);
     const row = screen.getByText('두 번째 발화').closest('button');
@@ -319,6 +328,32 @@ describe('S12 evidence navigation', () => {
     fireEvent.click(screen.getByText('첫 번째 발화'));
     expect(currentTime).toBe(4);
     expect(play).toHaveBeenCalledTimes(2);
+
+    // the list of dozed ranges plays from where the range began and selects its first words
+    fireEvent.click(screen.getByRole('button', { name: /졸았던 구간 1, 01:10부터 01:40까지/ }));
+    expect(currentTime).toBe(70);
+    expect(play).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('두 번째 발화').closest('button')?.getAttribute('aria-current')).toBe('true');
+  });
+
+  it('says so when the lecture has no dozed range, and still shows the whole note', async () => {
+    const awake = { ...detail, dozed: [], dozed_count: 0, segments: detail.segments.map((s) => ({ ...s, dozed: false })), seen: true };
+    const snapshot = makeSnapshot();
+    renderWithBridge(<NoteDetail sid="s1" snapshot={snapshot} />, makeBridge({ 'notes.get': () => awake }), snapshot);
+    await waitFor(() => expect(screen.getByText('요약 문장')).toBeTruthy());
+    expect(screen.getByText(/졸음 징후가 확정된 구간이 없습니다/)).toBeTruthy();
+    expect(screen.queryByText(/여기서부터 졸았던 구간/)).toBeNull();
+    expect(document.querySelector('.segment--dozed, .cited--dozed')).toBeNull();
+  });
+
+  it('deletes the note of the session — recording, transcript and note — and nothing by event', async () => {
+    const bridge = makeBridge({ 'notes.get': () => ({ ...detail, seen: true }), 'data.delete': () => ({ accepted: true, pending_files: 0 }) });
+    const snapshot = makeSnapshot();
+    renderWithBridge(<NoteDetail sid="s1" snapshot={snapshot} />, bridge, snapshot);
+    await waitFor(() => expect(screen.getByText('요약 문장')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '삭제' }));
+    fireEvent.click(await screen.findByRole('button', { name: '녹음·원문·노트 삭제' }));
+    await waitFor(() => expect(callsOf(bridge, 'data.delete')).toEqual([{ scope: 'note', sid: 's1' }]));
   });
 
   it('offers transcript and audio only, with the reason, when there is no summary', async () => {
@@ -326,7 +361,7 @@ describe('S12 evidence navigation', () => {
       'notes.get': () => ({ ...detail, variant: 'transcript_only', note: null, hidden_count: 0, seen: true }),
     });
     const snapshot = makeSnapshot();
-    renderWithBridge(<NoteDetail eid="ev-1" snapshot={snapshot} />, bridge, snapshot);
+    renderWithBridge(<NoteDetail sid="s1" snapshot={snapshot} />, bridge, snapshot);
     await waitFor(() => expect(screen.getByText('원문과 원음만 제공합니다')).toBeTruthy());
     expect(screen.getByText(/외부 요약을 허가하지 않아/)).toBeTruthy();
     expect(screen.queryAllByRole('button', { name: /근거 구간/ })).toHaveLength(0);
@@ -341,7 +376,45 @@ describe('S12 evidence navigation', () => {
       },
     });
     const snapshot = makeSnapshot();
-    renderWithBridge(<NoteDetail eid="ev-1" snapshot={snapshot} />, bridge, snapshot);
+    renderWithBridge(<NoteDetail sid="s1" snapshot={snapshot} />, bridge, snapshot);
     await waitFor(() => expect(screen.getByText('삭제가 예약된 노트입니다')).toBeTruthy());
+  });
+});
+
+/* ───────── S14 ───────── */
+
+describe('S14 expression LCD orientation (DEC-046)', () => {
+  const stored: SettingsData = {
+    sensitivity: 'standard',
+    retention_days: 7,
+    prevent_sleep: false,
+    camera_id: null,
+    mic_id: null,
+    summary_model: 'm',
+    monthly_budget_usd: 3,
+    lcd_flip: false,
+  };
+
+  it('is off by default and saves only that one setting when switched', async () => {
+    const bridge = makeBridge({
+      'settings.get': () => ({ ...stored }),
+      'settings.update': (patch) => ({ ...stored, ...(patch as Partial<SettingsData>) }),
+      'secrets.get': () => ({ masked: { pushover_user_key: null, pushover_app_token: null, openai_api_key: null } }),
+    });
+    const snapshot = makeSnapshot();
+    renderWithBridge(<Settings snapshot={snapshot} />, bridge, snapshot);
+
+    const flip = await screen.findByRole('switch', { name: '화면 위아래 뒤집기' });
+    expect(flip.getAttribute('aria-checked')).toBe('false');
+    // The description says which way round "off" is, in the user's own terms.
+    expect(screen.getByText(/전원\(USB\) 단자가 왼쪽에 올 때 눈이 바로 보입니다/)).toBeTruthy();
+
+    fireEvent.click(flip);
+    await waitFor(() => expect(flip.getAttribute('aria-checked')).toBe('true'));
+    expect(callsOf(bridge, 'settings.update')).toEqual([{ lcd_flip: true }]);
+
+    fireEvent.click(flip);
+    await waitFor(() => expect(flip.getAttribute('aria-checked')).toBe('false'));
+    expect(callsOf(bridge, 'settings.update')).toEqual([{ lcd_flip: true }, { lcd_flip: false }]);
   });
 });

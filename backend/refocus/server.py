@@ -4,6 +4,7 @@
   REFOCUS_DATA_DIR  user-profile data directory (required)
   REFOCUS_BUILD     'dev' enables FR-36 simulation routes; anything else is a release build
   REFOCUS_SECRET_STORE=memory  keep keys out of the OS credential store (isolated test runs)
+  REFOCUS_LCD=off   do not look for the expression LCD on the serial ports (automated runs)
 
   REFOCUS_PARENT_PID  the Electron main process; the backend exits when it disappears
 
@@ -86,6 +87,7 @@ def main() -> int:
     from .db import Database
     from .devices import DeviceToolkit, OpenCvCamera, SoundDeviceMic
     from .keystore import KeyringStore, MemoryStore
+    from .lcd import LcdLink, NullLcd
     from .orchestrator import Orchestrator
     from .worker import ProcessExecutor
 
@@ -108,6 +110,8 @@ def main() -> int:
         toolkit=DeviceToolkit(paths.face_model),
         build=build,
         activity=system_idle_ms,
+        # Optional hardware (DEC-046). Absent or busy, it changes nothing else.
+        lcd=NullLcd() if os.environ.get("REFOCUS_LCD") == "off" else LcdLink(),
     )
 
     server_box: dict = {}

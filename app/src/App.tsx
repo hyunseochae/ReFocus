@@ -33,7 +33,7 @@ function Screen({ route, snapshot, wizard }: { route: Route; snapshot: Snapshot;
     case 'notes':
       return <NotesList snapshot={snapshot} />;
     case 'note':
-      return <NoteDetail eid={route.param ?? ''} snapshot={snapshot} />;
+      return <NoteDetail sid={route.param ?? ''} snapshot={snapshot} />;
     case 'history':
       return <History sid={route.param} snapshot={snapshot} />;
     case 'settings':

@@ -1,8 +1,12 @@
-"""Orchestrator — the single writer of session, event, alert and clip state.
+"""Orchestrator — the single writer of session, event, alert and recording state.
 
 Device threads only post messages; this class consumes them (pump), advances time-based
 rules (tick) and executes API commands, all under one lock. Alerts, storage and the
 recovery worker are decoupled: a slow push or a failed write never blocks detection.
+
+Audio (DECISION DEC-048): a session with recording permission is recorded whole, to one
+file, from its first sample to its stop. Drowsiness events own no audio; they are marks on
+that recording's timeline. Transcription and the summary run once, after the session stops.
 
 Input priority when several things are due at the same monotonic time (SPEC 9.2):
   stop / consent revocation > user confirmation > stable open eyes > timeout > escalation
@@ -22,7 +26,6 @@ from typing import Any, Callable
 
 from . import config
 from .alerts import ALERT_MESSAGE, ALERT_MESSAGE_REPEAT, STAGES, TEST_MESSAGE, AlertPlan, PushResult
-from .audio_ring import SAMPLES_PER_MS, AudioRing, ClipRecorder, SealedAudio, write_wav_atomic
 from .check import CheckProbe
 from .clock import Clock, iso
 from .config import Paths
@@ -31,6 +34,8 @@ from .detection import Baseline, Calibrator, Detector, DetectorOutput, Frame
 from .errors import ApiError
 from .jobs import JobManager
 from .keystore import SECRET_NAMES, masked_view
+from .lcd import NullLcd
+from .recording import SAMPLES_PER_MS, SessionRecorder, seal_part
 from .sources import DeviceError
 from .storage import Storage
 from .stt import model_ready
@@ -39,11 +44,9 @@ log = logging.getLogger("refocus.orchestrator")
 
 ACTIVE_PHASES = ("MONITORING", "ALERTING")
 SESSION_PHASES = ("MONITORING", "ALERTING", "PAUSED", "DEVICE_ERROR")
-SEAL_WAIT_MS = 500
 PERSIST_EVERY_MS = 5000
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "buffer_min": config.DEFAULT_BUFFER_MIN,
     "sensitivity": "standard",
     "retention_days": config.DEFAULT_RETENTION_DAYS,
     "prevent_sleep": False,
@@ -51,6 +54,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "mic_id": None,
     "summary_model": config.DEFAULT_SUMMARY_MODEL,
     "monthly_budget_usd": config.DEFAULT_MONTHLY_BUDGET_USD,
+    # Expression LCD drawn turned 180 degrees, for a board mounted with its USB connector on
+    # the right (DEC-046). Stored whether or not a display is connected.
+    "lcd_flip": False,
 }
 
 
@@ -61,13 +67,16 @@ class SessionState:
     start_utc: datetime
     recording: str
     external_summary: bool
-    buffer_min: int
     simulated: bool
     interval_begin_ms: int | None = None
     closed_active_ms: int = 0
     pause_reason: str | None = None
     event_count: int = 0
     last_persist_ms: int = 0
+    # The whole-session recording (DEC-048). None without permission, before the microphone
+    # has opened once, after permission was withdrawn, or when a write failed.
+    recorder: SessionRecorder | None = None
+    cid: str | None = None
 
     def rel(self, abs_ms: int) -> int:
         return abs_ms - self.origin_ms
@@ -86,18 +95,6 @@ class OpenEvent:
     detected_ms: int
     reason: str
     plan: AlertPlan
-    recorder: ClipRecorder | None
-
-
-@dataclass
-class SealTask:
-    eid: str
-    session: SessionState
-    recorder: ClipRecorder
-    end_ms: int
-    partial: bool
-    make_job: bool
-    deadline_ms: int
 
 
 class Orchestrator:
@@ -116,7 +113,10 @@ class Orchestrator:
         build: str = "release",
         sync_io: bool = False,
         activity: Callable[[], int | None] | None = None,
+        lcd: Any = None,
     ) -> None:
+        # Optional expression LCD (DEC-046): told only whether an event is open.
+        self.lcd = lcd if lcd is not None else NullLcd()
         self.db = db
         self.clock = clock
         self.paths = paths
@@ -141,9 +141,7 @@ class Orchestrator:
         self.phase = "IDLE"
         self.session: SessionState | None = None
         self.detector: Detector | None = None
-        self.ring = AudioRing(self._setting("buffer_min"))
         self.event: OpenEvent | None = None
-        self._seals: list[SealTask] = []
         self._calib: Calibrator | None = None
         self._calib_last: dict | None = None
         self._calib_baseline_tmp: Baseline | None = None
@@ -173,12 +171,17 @@ class Orchestrator:
         self._thread: threading.Thread | None = None
         self._stopping = False
         self._secret_flags = {"pushover": False, "openai": False}
+        self.lcd.set_flip(bool(self._setting("lcd_flip")))
 
     # ================================================================== lifecycle
     def startup(self) -> None:
         with self.lock:
             crashed = self.storage.recover()
             self.jobs.recover_on_start()
+            # A recording sealed after an unclean stop is processed like any other; the summary
+            # still needs that session's consent and the budget, checked when it is sent.
+            for sid in self.storage.recovered:
+                self.jobs.enqueue(sid)
             if crashed:
                 now = iso(self.clock.utc_now())
                 self._notice = {"code": "recovered_from_crash", "since_utc": now}
@@ -189,6 +192,7 @@ class Orchestrator:
     def start_loop(self) -> None:
         self._thread = threading.Thread(target=self._loop, name="refocus-orchestrator", daemon=True)
         self._thread.start()
+        self.lcd.start()
 
     def _loop(self) -> None:
         while not self._stopping:
@@ -208,14 +212,15 @@ class Orchestrator:
             if self.phase == "CHECKING":
                 self._end_check()
             if self.session is not None:
+                # Sealing the recording is handed to the I/O pool; it is waited for below.
                 self._stop_session(self.clock.now_ms())
-            self._finalize_seals(self.clock.now_ms(), force=True)
         self._stopping = True
         self._wake.set()
         if self._thread is not None:
             self._thread.join(2.0)
         if self._io is not None:
             self._io.shutdown(wait=True, cancel_futures=False)
+        self.lcd.close()
         with self.lock:
             self.pump()
             self.jobs.shutdown()
@@ -273,7 +278,6 @@ class Orchestrator:
 
     def update_settings(self, patch: dict) -> dict:
         checks: dict[str, Callable[[Any], bool]] = {
-            "buffer_min": lambda v: v in config.BUFFER_CHOICES_MIN,
             "sensitivity": lambda v: v in config.CLOSE_THRESHOLDS,
             "retention_days": lambda v: v in config.RETENTION_CHOICES,
             "prevent_sleep": lambda v: isinstance(v, bool),
@@ -281,6 +285,7 @@ class Orchestrator:
             "mic_id": lambda v: v is None or (isinstance(v, str) and len(v) <= 64),
             "summary_model": lambda v: isinstance(v, str) and 0 < len(v) <= 80,
             "monthly_budget_usd": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 100,
+            "lcd_flip": lambda v: isinstance(v, bool),
         }
         for key, value in patch.items():
             if key not in checks or not checks[key](value):
@@ -289,15 +294,14 @@ class Orchestrator:
             with self.db.tx():
                 for key, value in patch.items():
                     self.db.set_setting(key, value)
-            if "buffer_min" in patch:
-                # Applies from the next continuous capture (FR-22).
-                self.ring.set_window(patch["buffer_min"])
             if "sensitivity" in patch and self.detector is not None:
                 self.detector.sensitivity = patch["sensitivity"]
             if "sensitivity" in patch and self.check.detector is not None:
                 self.check.detector.sensitivity = patch["sensitivity"]
             if "retention_days" in patch:
                 self.storage.expire(patch["retention_days"], self.jobs)
+            if "lcd_flip" in patch:
+                self.lcd.set_flip(patch["lcd_flip"])
             self._mark_dirty()
             self._flush()
             return self.get_settings()
@@ -401,7 +405,8 @@ class Orchestrator:
                 "external_summary": s.external_summary,
                 "pause_reason": s.pause_reason,
                 "event_count": s.event_count,
-                "buffer_min": s.buffer_min,
+                # How much of the session is on disk so far. None: nothing is being recorded.
+                "recorded_ms": (s.recorder.samples // SAMPLES_PER_MS) if s.recorder is not None else None,
             }
         event = None
         if self.event is not None and s is not None:
@@ -443,8 +448,8 @@ class Orchestrator:
             self._errors.pop("storage_blocked", None)
         stt_ready = bool(self.stub_flags.get("stt")) or model_ready(self.paths.stt_model)
         unseen = self.db.scalar(
-            "SELECT COUNT(*) FROM event e JOIN job j ON j.eid = e.eid"
-            " WHERE e.seen = 0 AND e.deleting = 0 AND j.phase = 'COMPLETED'"
+            "SELECT COUNT(*) FROM session s JOIN job j ON j.sid = s.sid"
+            " WHERE s.seen = 0 AND s.deleting = 0 AND j.phase = 'COMPLETED'"
         )
         notice = self._notice
         if self.jobs.overflow_notice and notice is None:
@@ -501,10 +506,14 @@ class Orchestrator:
         self.camera.close()
 
     def _open_mic(self) -> None:
-        """Mic problems never block detection: the session degrades to detection-only (S02)."""
+        """Mic problems never block detection: the session degrades to detection-only (S02).
+        The microphone is opened only to record, so there must be a file to record into."""
         self._mic_gen += 1
         if self.storage.check_write(0) is not None:
             self._mic_state, self._mic_reason = "off", "storage_blocked"
+            return
+        if not self._ensure_recorder():
+            self._mic_state, self._mic_reason = "off", "write_failed"
             return
         try:
             self.mic.open(self._setting("mic_id"), self.post, self._mic_gen)
@@ -516,18 +525,99 @@ class Orchestrator:
         self._clear_error("mic_disconnected")
 
     def _close_mic(self, reason: str | None = None) -> None:
+        """Stops capture. What is already on disk stays: a pause is a gap in the recording."""
         self._mic_gen += 1
         self.mic.close()
-        self.ring.clear()
+        rec = self._recorder()
+        if rec is not None:
+            rec.end_segment()
         self._mic_state, self._mic_reason = "off", reason
         self._clear_error("mic_disconnected")
+
+    # ---- the session's recording (DEC-048)
+    def _recorder(self) -> SessionRecorder | None:
+        return self.session.recorder if self.session is not None else None
+
+    def _ensure_recorder(self) -> bool:
+        """Creates the session's recording file and its row the first time the microphone
+        is about to open. One file per session; a pause or a lost microphone continues it."""
+        s = self.session
+        if s is None:
+            return False
+        if s.recorder is not None:
+            return not s.recorder.closed
+        cid = uuid.uuid4().hex
+        name = f"{cid}.wav"
+        try:
+            rec = SessionRecorder(self.paths.clips / name)
+        except OSError as exc:
+            log.error("recording could not be started: %s", type(exc).__name__)
+            self._set_error("clip_write_failed")
+            return False
+        with self.db.tx():
+            self.db.execute("DELETE FROM clip WHERE sid = ?", (s.sid,))  # left by a withdrawn permission
+            self.db.execute(
+                "INSERT INTO clip(cid, sid, path, created_utc) VALUES (?, ?, ?, ?)",
+                (cid, s.sid, name, iso(self.clock.utc_now())),
+            )
+        s.recorder, s.cid = rec, cid
+        self._clear_error("clip_write_failed")
+        return True
+
+    def _checkpoint_recording(self) -> None:
+        """Writes what a restart would need to seal the file: where it starts and its gaps."""
+        s = self.session
+        if s is None or s.recorder is None or s.cid is None or s.recorder.closed:
+            return
+        rec = s.recorder
+        try:
+            rec.checkpoint()
+        except OSError as exc:
+            self._recording_failed(exc)
+            return
+        self.db.execute(
+            "UPDATE clip SET start_ms = ?, samples = ?, gaps = ? WHERE cid = ?",
+            (s.rel(rec.start_ms) if rec.start_ms is not None else 0, rec.samples, self._gaps_json(rec), s.cid),
+        )
+
+    @staticmethod
+    def _gaps_json(rec: SessionRecorder) -> str:
+        return json.dumps([{"at_ms": g.at // SAMPLES_PER_MS, "duration_ms": g.duration_ms} for g in rec.gaps])
+
+    def _recording_failed(self, exc: Exception) -> None:
+        """The disk refused a write. Recording stops and what was written is kept; detection
+        is unaffected."""
+        log.error("recording write failed: %s", type(exc).__name__)
+        rec = self._recorder()
+        if rec is not None and not rec.closed:
+            try:
+                rec.close()
+            except OSError:
+                rec.closed = True
+        self._mic_gen += 1
+        self.mic.close()
+        self._mic_state, self._mic_reason = "off", "write_failed"
+        self._set_error("clip_write_failed")
+        self._mark_dirty()
+
+    def _discard_recording(self) -> None:
+        """Permission withdrawn: the session's recording is removed at once (FR-24)."""
+        s = self.session
+        if s is None or s.recorder is None:
+            return
+        s.recorder.discard()
+        if s.cid is not None:
+            self.db.execute("DELETE FROM clip WHERE cid = ?", (s.cid,))
+        s.recorder, s.cid = None, None
 
     # ---- audio messages
     def on_audio_start(self, first_ms: int) -> None:
         with self.lock:
             if self._mic_state == "off":
                 return
-            self.ring.begin_segment(first_ms)
+            rec = self._recorder()
+            if rec is not None:
+                rec.begin_segment(first_ms)
             if self._mic_state == "error":
                 self._mic_state, self._mic_reason = "on", None
                 self._clear_error("mic_disconnected")
@@ -535,20 +625,27 @@ class Orchestrator:
 
     def on_audio(self, pcm) -> None:
         with self.lock:
-            if self._mic_state == "on":
-                self.ring.push(pcm)
+            rec = self._recorder()
+            if self._mic_state == "on" and rec is not None:
+                try:
+                    rec.push(pcm)
+                except OSError as exc:
+                    self._recording_failed(exc)
 
     def on_audio_gap(self, duration_ms: int) -> None:
         with self.lock:
-            if self._mic_state == "on":
-                self.ring.mark_gap(int(duration_ms))
+            rec = self._recorder()
+            if self._mic_state == "on" and rec is not None:
+                rec.mark_gap(int(duration_ms))
 
     def on_mic_lost(self) -> None:
         """Mic disconnect: a gap, not silence. Detection continues (FR-09)."""
         with self.lock:
             if self._mic_state != "on":
                 return
-            self.ring.end_segment()
+            rec = self._recorder()
+            if rec is not None:
+                rec.end_segment()
             self._mic_state, self._mic_reason = "error", "disconnected"
             self._set_error("mic_disconnected", "disconnected")
             self._mark_dirty()
@@ -675,14 +772,13 @@ class Orchestrator:
             now = self.clock.now_ms()
             utc = self.clock.utc_now()
             sid = uuid.uuid4().hex
-            buffer_min = self._setting("buffer_min")
             simulated = bool(self.sim_inputs or self.stub_flags["api"] or self.stub_flags["stt"])
             try:
                 with self.db.tx():
                     self.db.execute(
                         "INSERT INTO session(sid, start_utc, status, recording, buffer_min, simulated)"
-                        " VALUES (?, ?, 'active', ?, ?, ?)",
-                        (sid, iso(utc), recording, buffer_min, int(simulated)),
+                        " VALUES (?, ?, 'active', ?, 0, ?)",
+                        (sid, iso(utc), recording, int(simulated)),
                     )
                     self.db.execute("INSERT INTO interval(sid, begin_ms) VALUES (?, 0)", (sid,))
                     if recording == "permitted":
@@ -703,12 +799,10 @@ class Orchestrator:
                 start_utc=utc,
                 recording=recording,
                 external_summary=external_summary,
-                buffer_min=buffer_min,
                 simulated=simulated,
                 interval_begin_ms=now,
             )
             self.detector = Detector(baseline, self._setting("sensitivity"))
-            self.ring = AudioRing(buffer_min)
             self._face, self._level, self._hold = "ok", "normal", None
             self._notice = None
             self.jobs.overflow_notice = False
@@ -752,7 +846,8 @@ class Orchestrator:
             return self._command_result()
 
     def _suspend_capture(self, now: int, reason: str) -> None:
-        """Common part of pause / device error: stop accumulating, release devices, empty RAM."""
+        """Common part of pause / device error: stop accumulating and release the devices.
+        The recording made so far stays on disk; the time until a resume is a gap in it."""
         s = self.session
         assert s is not None
         if self.event is not None:
@@ -765,8 +860,9 @@ class Orchestrator:
             s.interval_begin_ms = None
         self.db.execute("UPDATE session SET last_alive_ms = ? WHERE sid = ?", (s.rel(now), s.sid))
         self._close_camera()
+        self.lcd.set_lids(None)  # nobody is being watched any more
         self._close_mic("paused")
-        self._finalize_seals(now, force=True)
+        self._checkpoint_recording()
         s.pause_reason = reason
         self._face, self._level, self._hold = "ok", "normal", None
         self._mark_dirty()
@@ -776,7 +872,8 @@ class Orchestrator:
         self.phase = "PAUSED"
 
     def _resume(self, now: int) -> None:
-        """Manual only. A new active interval and an empty ring: nothing is stitched across the pause."""
+        """Manual only. A new active interval; the recording continues in the same file with
+        the pause recorded as a gap, never bridged with silence."""
         s = self.session
         assert s is not None
         baseline = self._load_baseline()
@@ -789,9 +886,7 @@ class Orchestrator:
         self.db.execute("INSERT INTO interval(sid, begin_ms) VALUES (?, ?)", (s.sid, s.rel(now)))
         s.interval_begin_ms = now
         s.pause_reason = None
-        s.buffer_min = self._setting("buffer_min")
         self.detector = Detector(baseline, self._setting("sensitivity"))
-        self.ring = AudioRing(s.buffer_min)
         if s.recording == "permitted":
             self._open_mic()
         else:
@@ -806,14 +901,14 @@ class Orchestrator:
             return
         if self.phase in ACTIVE_PHASES:
             self._suspend_capture(now, "user")
-        else:
-            self._finalize_seals(now, force=True)
         end_abs = now
         with self.db.tx():
             self.db.execute(
                 "UPDATE session SET status = 'stopped', end_utc = ?, last_alive_ms = ? WHERE sid = ?",
                 (iso(s.utc_at(end_abs)), s.rel(end_abs), s.sid),
             )
+        # The whole recording is sealed now, and one job transcribes and summarises it (DEC-048).
+        self._seal_recording(s)
         self.session = None
         self.detector = None
         self.phase = "IDLE"
@@ -834,20 +929,15 @@ class Orchestrator:
                     raise ApiError(422, "bad_request")
                 was = s.recording
                 if was == "permitted" and recording != "permitted":
-                    # Revocation is immediate: mic closed, RAM emptied, the open file discarded (FR-24).
+                    # Revocation is immediate: mic closed and the session's recording removed —
+                    # all of it, since it is one file and the permission covered all of it (FR-24).
                     self.db.execute(
                         "UPDATE consent SET revoked_at = ? WHERE sid = ? AND permission = 'recording'"
                         " AND revoked_at IS NULL",
                         (now_iso, s.sid),
                     )
-                    if self.event is not None and self.event.recorder is not None:
-                        self.event.recorder.discard()
-                        self.ring.release(self.event.recorder)
-                        self.event.recorder = None
-                    for task in self._seals:
-                        task.recorder.discard()
-                    self._seals.clear()
                     self._close_mic("no_consent")
+                    self._discard_recording()
                 elif was != "permitted" and recording == "permitted":
                     self.db.execute(
                         "INSERT INTO consent(sid, permission, granted_at) VALUES (?, 'recording', ?)", (s.sid, now_iso)
@@ -901,6 +991,9 @@ class Orchestrator:
             out = self.detector.feed(frame)
             self._last_frame_ms = frame.t_ms
             self._last_evidence = out.drowsy_evidence
+            # The expression LCD blinks with the user (DEC-047): one bit, and only when the
+            # lids were really observed in this frame.
+            self.lcd.set_lids(None if out.lids is None else out.lids == "closed")
             if self.check.watching:
                 self.check.note(out)
                 self._emit_check(frame, preview, out, self.detector, "session")
@@ -982,18 +1075,23 @@ class Orchestrator:
         s = self.session
         assert s is not None and self.detector is not None
         eid = uuid.uuid4().hex
+        # The sign was already going on for as long as its rule takes to confirm it: that
+        # stretch belongs to the dozed range marked in the note (DEC-048).
+        lead = {
+            "eye_closure": config.CONFIRM_MS,
+            "nod_pattern": config.NOD_WINDOW_MS,
+            "head_down": config.HEAD_DOWN_CONFIRM_MS.get(
+                self.detector.sensitivity, config.HEAD_DOWN_CONFIRM_MS["standard"]
+            ),
+        }.get(reason, 0)
         # One transaction creates the open event with its monotonic time (FR-14).
         with self.db.tx():
             self.db.execute(
-                "INSERT INTO event(eid, sid, detected_ms, reason) VALUES (?, ?, ?, ?)", (eid, s.sid, s.rel(now), reason)
+                "INSERT INTO event(eid, sid, detected_ms, reason, onset_ms) VALUES (?, ?, ?, ?, ?)",
+                (eid, s.sid, s.rel(now), reason, max(0, s.rel(now) - lead)),
             )
-        recorder = None
-        if self._mic_state != "off" and s.recording == "permitted" and self.ring.has_segment:
-            if self.storage.check_write(0) is None:
-                recorder = self.ring.freeze(eid, now)
-            else:
-                self._set_error("storage_blocked", self.storage.check_write(0))
-        self.event = OpenEvent(eid, now, reason, AlertPlan(eid, now), recorder)
+        self.event = OpenEvent(eid, now, reason, AlertPlan(eid, now))
+        self.lcd.set_alert(True)
         self.detector.open_event()
         s.event_count += 1
         self.phase = "ALERTING"
@@ -1014,18 +1112,19 @@ class Orchestrator:
         if ev is None:
             return
         if interrupt:
-            # Stop / pause: keep the reason and the partial file only; no automatic summary.
-            self._close_event(now, "interrupted", keep_clip=True, partial=True, make_job=False)
+            # Stop / pause: the event ends here, marked as interrupted.
+            self._close_event(now, "interrupted")
         elif ack == "awake":
-            self._close_event(now, "direct", keep_clip=True, partial=False, make_job=True)
+            self._close_event(now, "direct")
         elif ack == "false_alarm":
-            self._close_event(now, "false_alarm", keep_clip=False, partial=False, make_job=False)
+            # Not a dozed range: it is left out of the note's marks (the recording is kept).
+            self._close_event(now, "false_alarm")
         elif awake:
-            self._close_event(now, "estimated", keep_clip=True, partial=False, make_job=True)
+            self._close_event(now, "estimated")
         elif ev.plan.timed_out(now):
-            # +60 s without a reaction: alert dismissed, partial clip, PAUSED, break advised (FR-21).
+            # +60 s without a reaction: alert dismissed, PAUSED, break advised (FR-21).
             end = ev.detected_ms + config.NO_RESPONSE_MS
-            self._close_event(end, None, keep_clip=True, partial=True, make_job=False)
+            self._close_event(end, None)
             self._pause(now, "no_response")
             self._notice = {"code": "rest_recommended", "since_utc": iso(self.clock.utc_now())}
         else:
@@ -1085,11 +1184,12 @@ class Orchestrator:
         else:
             self._set_error("push_request_failed", result.provider_status)
 
-    def _close_event(self, closed_abs: int, reaction: str | None, *, keep_clip: bool, partial: bool, make_job: bool) -> None:
+    def _close_event(self, closed_abs: int, reaction: str | None) -> None:
         ev = self.event
         s = self.session
         assert ev is not None and s is not None and self.detector is not None
         self.event = None
+        self.lcd.set_alert(False)
         with self.db.tx():
             for stage in ev.plan.cancel_remaining():
                 self._record_alert(ev.eid, stage, None, "cancelled")
@@ -1101,15 +1201,6 @@ class Orchestrator:
                 "UPDATE event SET closed_ms = ?, reaction = ? WHERE eid = ?", (s.rel(closed_abs), reaction, ev.eid)
             )
         self.detector.close_event(closed_abs, reason=ev.reason, false_alarm=reaction == "false_alarm")
-        if ev.recorder is not None:
-            if keep_clip:
-                ev.recorder.request_end(closed_abs)
-                self._seals.append(
-                    SealTask(ev.eid, s, ev.recorder, closed_abs, partial, make_job, self.clock.now_ms() + SEAL_WAIT_MS)
-                )
-            else:
-                ev.recorder.discard()
-                self.ring.release(ev.recorder)
         self.phase = "MONITORING"
         self._mark_dirty()
 
@@ -1133,79 +1224,65 @@ class Orchestrator:
             self.db.execute("INSERT INTO command(command_id, eid, result) VALUES (?, ?, ?)", (command_id, eid, result))
             return self._command_result()
 
-    # ================================================================== clips
-    def _finalize_seals(self, now: int, force: bool = False) -> None:
-        remaining: list[SealTask] = []
-        for task in self._seals:
-            ready = force or task.recorder.has_audio_until(task.end_ms) or now >= task.deadline_ms or not self.ring.live
-            if not ready:
-                remaining.append(task)
-                continue
-            detected_at = task.recorder.timeline.sample_at(task.recorder.detected_ms) // SAMPLES_PER_MS
-            audio = task.recorder.cut(task.end_ms)
-            self.ring.release(task.recorder)
-            if audio.samples == 0:
-                continue
-            block = self.storage.check_write(audio.samples * 2 + 44)
-            if block is not None:
-                # Preservation stops, detection continues; nothing recent is evicted (FR-33).
-                self._set_error("storage_blocked", block)
-                continue
-            cid = uuid.uuid4().hex
-            if self._io is None:
-                self._write_clip(task, audio, cid, detected_at)
-            else:
-                self._io.submit(self._write_clip, task, audio, cid, detected_at)
-        self._seals = remaining
-
-    def _write_clip(self, task: SealTask, audio: SealedAudio, cid: str, detected_at_ms: int) -> None:
-        name = f"{cid}.wav"
+    # ================================================================== recording
+    def _seal_recording(self, s: SessionState) -> None:
+        """Session stopped: close the file and have it sealed off the lock. The job that
+        transcribes and summarises the session is queued when the sealed file is back."""
+        rec, cid = s.recorder, s.cid
+        s.recorder = None
+        if rec is None or cid is None:
+            return
+        samples = rec.samples
+        start_rel = s.rel(rec.start_ms) if rec.start_ms is not None else 0
+        gaps = self._gaps_json(rec)
         try:
-            sha, size = write_wav_atomic(self.paths.clips / name, audio)
+            rec.close()
         except OSError as exc:
-            log.error("clip write failed: %s", type(exc).__name__)
-            self.post(("sealed", task, audio, cid, name, None, 0, detected_at_ms))
+            log.error("recording could not be closed: %s", type(exc).__name__)
+            rec.closed = True
+        if samples == 0:
+            # Permission, but no sound ever arrived: there is nothing to keep.
+            rec.discard()
+            self.db.execute("DELETE FROM clip WHERE cid = ?", (cid,))
+            return
+        self.db.execute("UPDATE clip SET start_ms = ?, samples = ?, gaps = ? WHERE cid = ?", (start_rel, samples, gaps, cid))
+        if self._io is None:
+            self._seal_file(s.sid, cid, rec.part, rec.final)
         else:
-            self.post(("sealed", task, audio, cid, name, sha, size, detected_at_ms))
+            self._io.submit(self._seal_file, s.sid, cid, rec.part, rec.final)
+
+    def _seal_file(self, sid: str, cid: str, part: Any, final: Any) -> None:
+        try:
+            sha, size, samples = seal_part(part, final)
+        except OSError as exc:
+            log.error("recording could not be sealed: %s", type(exc).__name__)
+            self.post(("sealed", sid, cid, None, 0, 0))
+        else:
+            self.post(("sealed", sid, cid, sha, size, samples))
         if self._io is None:
             self.pump()
 
-    def _on_sealed(self, task: SealTask, audio: SealedAudio, cid: str, name: str, sha: str | None, size: int, detected_at_ms: int) -> None:
+    def _on_sealed(self, sid: str, cid: str, sha: str | None, size: int, samples: int) -> None:
         with self.lock:
             if sha is None:
                 # Recording failure is reported; detection is unaffected.
                 self._set_error("clip_write_failed")
                 return
             self._clear_error("clip_write_failed")
-            row = self.db.one("SELECT deleting, purged FROM event WHERE eid = ?", (task.eid,))
-            if row is None or row["deleting"] or row["purged"]:  # deleted while the file was being written
+            row = self.db.one(
+                "SELECT c.path, s.deleting FROM clip c JOIN session s ON s.sid = c.sid WHERE c.cid = ?", (cid,)
+            )
+            if row is None or row["deleting"]:  # deleted while the file was being sealed
                 try:
-                    (self.paths.clips / name).unlink(missing_ok=True)
+                    (self.paths.clips / f"{cid}.wav").unlink(missing_ok=True)
                 except OSError:
                     pass
                 return
-            gaps = [{"at_ms": g.at // SAMPLES_PER_MS, "duration_ms": g.duration_ms} for g in audio.gaps]
-            with self.db.tx():
-                self.db.execute(
-                    "INSERT INTO clip(cid, eid, path, start_ms, samples, gaps, detected_at_ms, sha256, bytes, partial,"
-                    " created_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        cid,
-                        task.eid,
-                        name,
-                        task.session.rel(audio.start_ms),
-                        audio.samples,
-                        json.dumps(gaps),
-                        detected_at_ms,
-                        sha,
-                        size,
-                        int(task.partial),
-                        iso(self.clock.utc_now()),
-                    ),
-                )
+            self.db.execute(
+                "UPDATE clip SET sealed = 1, sha256 = ?, bytes = ?, samples = ? WHERE cid = ?", (sha, size, samples, cid)
+            )
             self.storage.view(self.clock.now_ms(), force=True)
-            if task.make_job:
-                self.jobs.enqueue(task.eid)
+            self.jobs.enqueue(sid)
             self._mark_dirty()
 
     # ================================================================== time
@@ -1227,12 +1304,21 @@ class Orchestrator:
                 out = self.detector.tick(now)
                 fresh = self._last_frame_ms is not None and (now - self._last_frame_ms) <= config.MAX_FRAME_GAP_MS
                 out.drowsy_evidence = bool(self._last_evidence and fresh)
+                if not fresh:
+                    # No frame for a while is unobserved time: the LCD must not keep showing
+                    # the lids of the last frame, closed or open.
+                    self.lcd.set_lids(None)
                 self._apply_detection(out, now)
                 if self.session is not None and now - s.last_persist_ms >= PERSIST_EVERY_MS:
                     s.last_persist_ms = now
                     self.db.execute("UPDATE session SET last_alive_ms = ? WHERE sid = ?", (s.rel(now), s.sid))
-            if self._seals:
-                self._finalize_seals(now)
+                    self._checkpoint_recording()
+                    if self._mic_state == "on":
+                        block = self.storage.check_write(0)
+                        if block is not None:
+                            # Preservation stops, detection continues; what is recorded is kept (FR-33).
+                            self._close_mic("storage_blocked")
+                            self._set_error("storage_blocked", block)
             self.jobs.tick(now)
             if now - self._last_maint_ms >= 10_000:
                 self._last_maint_ms = now
@@ -1334,9 +1420,9 @@ class Orchestrator:
             self.db.set_setting("onboarded", True)
             return self._command_result()
 
-    def mark_seen(self, eid: str) -> dict:
+    def mark_seen(self, sid: str) -> dict:
         with self.lock:
-            self.db.execute("UPDATE event SET seen = 1 WHERE eid = ?", (eid,))
+            self.db.execute("UPDATE session SET seen = 1 WHERE sid = ?", (sid,))
             self._mark_dirty()
             self._flush()
         return {"ok": True}
@@ -1349,16 +1435,12 @@ class Orchestrator:
 
     def delete(self, scope: str, ident: str | None = None) -> dict:
         with self.lock:
-            if scope == "event":
-                row = self.db.one("SELECT sid, deleting FROM event WHERE eid = ?", (ident,))
-                if row is None:
+            if scope == "note":
+                # The session's recording, transcript and note go; its history record stays (DEC-022).
+                if self.db.one("SELECT 1 FROM session WHERE sid = ?", (ident,)) is None:
                     raise ApiError(404, "not_found")
-                if self.event is not None and self.event.eid == ident:
+                if self.session is not None and self.session.sid == ident:
                     raise ApiError(409, "invalid_state")
-                for task in [t for t in self._seals if t.eid == ident]:
-                    task.recorder.discard()
-                    self.ring.release(task.recorder)
-                    self._seals.remove(task)
                 pending = self.storage.purge_materials([ident], self.jobs)  # type: ignore[list-item]
             elif scope == "session":
                 if self.db.one("SELECT 1 FROM session WHERE sid = ?", (ident,)) is None:

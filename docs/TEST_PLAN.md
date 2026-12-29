@@ -6,10 +6,10 @@ fixture·측정 절차·실물 증거. 자동 시험과 실물 시험의 증거�
 
 | 층 | 명령 | 위치 | 현재 결과 (2026-12-10) |
 | --- | --- | --- | --- |
-| Unit · Integration | `.venv/Scripts/python -m pytest` (`backend/`) | `backend/tests` | 194 통과 |
-| UI Unit | `npm test` (`app/`) | `app/src/**/*.test.ts(x)` | 114 통과 |
+| Unit · Integration | `.venv/Scripts/python -m pytest` (`backend/`) | `backend/tests` | 266 통과 (2026-12-29, 전체 녹음 DEC-048 반영 뒤. 그 전 252 = 기존 194 + 표정 LCD 58) |
+| UI Unit | `npm test` (`app/`) | `app/src/**/*.test.ts(x)` | 121 통과 (2026-12-29, 전체 녹음 반영 뒤) |
 | 타입 | `npm run typecheck` (`app/`) | renderer + electron/e2e | 오류 0 |
-| E2E / Windows | `npm run e2e` (`app/`) | `app/e2e` | 4건. 마지막 실행(영상 표시 반영 뒤, 두 번에 나눠 실행)에서 4건 모두 통과. 그 전의 전체 실행에서는 기준 시나리오가 파일 삭제 대기 15초 초과로 1회 실패했고 단독 재실행에서 통과했다 |
+| E2E / Windows | `npm run e2e` (`app/`) | `app/e2e` | 4건. 2026-12-29 전체 녹음 반영 뒤 전체 실행 3번: 첫 번째 3 통과 / 1 실패(복원력 시험 — 앱의 실제 결함, `PROGRESS.md`), 고친 뒤 두 번 모두 4건 통과. 2026-12-10에는 기준 시나리오가 파일 삭제 대기 15초 초과로 전체 실행에서 두 번 실패했고 단독 재실행에서 통과했다(원인 미확인, 2026-12-29의 세 번에서는 나오지 않음) |
 | Hardware | 사람이 실물로 수행 | 아래 "실물 시험" | 미수행 — BLOCKED |
 
 ## fixture와 대역
@@ -19,8 +19,9 @@ fixture·측정 절차·실물 증거. 자동 시험과 실물 시험의 증거�
 | 가짜 시계 | `FakeClock` — 단조 ms를 시험이 직접 전진 | 모든 Unit·Integration |
 | 합성 특징점 | `Frame(t_ms, ear, pitch, yaw, input_idle_ms)` 또는 무효·`turned` 프레임. 개안 EAR 0.30, 닫힘 0.06 | 감지·세션 시험 |
 | 실측 수치 | 한 사람의 실제 측정에서 나온 값: 화면 0.229 / 키보드 0.018(+16.8°) / 감음 0.014 / 고개 떨굼 +22.7° / 선생님 −14.5°. 원자료는 보관하지 않고 수치만 시험에 넣었다 | `test_detection.py`의 회귀 시험 |
-| 샘플 순번 음성 | 값이 절대 샘플 번호(mod 30000)인 PCM — 범위를 샘플 단위로 검산 | 링·클립 시험 (T-22~24) |
-| 입력 대역 | `NullCamera`·`NullMic`·`StubPushClient`·`InlineExecutor`·`MemoryStore` | Integration |
+| 샘플 순번 음성 | 값이 절대 샘플 번호(mod 30000)인 PCM — 범위를 샘플 단위로 검산 | 세션 녹음 시험 (T-22~24) |
+| 입력 대역 | `NullCamera`·`NullMic`·`StubPushClient`·`InlineExecutor`·`MemoryStore`·`NullLcd` | Integration |
+| 가짜 시리얼 포트 | `FakePort`·`Bench` — `'?'`에 정해 둔 줄로 답하고, 받은 바이트를 기록하고, 쓰기 실패·사용 중·부팅 중을 흉내 낸다. 시간은 시험이 직접 전진 | `test_lcd.py` |
 | HTTP 대역 | `httpx.MockTransport`로 200/401/429/503/지연/유실 주입 | 요약·푸시 어댑터 |
 | 저장 장애 | `Storage.free_bytes_override`·`used_bytes_override`, 쓰기 함수 교체, 열린 파일 핸들 | T-31, T-33, T-24 |
 | 시험 음원 | `backend/fixtures/lecture_ko.wav` — Windows TTS(Heami)로 만든 한국어 강의 낭독 54.5초 | dev 빌드 가상 마이크, `scripts/check_stt.py` |
@@ -34,28 +35,33 @@ fixture·측정 절차·실물 증거. 자동 시험과 실물 시험의 증거�
 | 시험 | 파일 |
 | --- | --- |
 | T-10, T-11, T-12, T-13 | `backend/tests/test_detection.py` |
-| T-22, T-23·T-24의 범위 규칙 | `backend/tests/test_audio_ring.py` |
+| T-22 (세션 녹음 파일: 이어 쓰기·gap·시간↔위치 대응·봉인), T-24의 봉인 규칙 | `backend/tests/test_recording.py` |
 | T-18 (계획), 푸시 요청 형식 | `backend/tests/test_alerts.py` |
 | T-01~T-04, T-14, T-18~T-21, T-23, T-24, T-32 | `backend/tests/test_session.py` |
-| T-25~T-28, T-34 | `backend/tests/test_jobs.py`, `test_summary.py` |
-| T-31, T-33, T-35 | `backend/tests/test_storage.py` |
+| T-25~T-28, T-34, T-23·T-29의 졸았던 구간 계산 | `backend/tests/test_jobs.py`, `test_summary.py` |
+| T-31, T-33, T-35, 스키마 1 → 2 넘겨받기 | `backend/tests/test_storage.py` |
 | T-36, API 계약·인증 | `backend/tests/test_api.py` |
 | T-04, T-06, T-28~T-30, T-36, 기준 시나리오 | `app/e2e/reference.spec.ts`, `resilience.spec.ts` |
 | 감지 확인 창 (DEC-043, T 번호 없음) | `backend/tests/test_check.py`, `app/src/check/check.test.tsx`, `app/e2e/check.spec.ts` |
 | 미리보기 영상 (DEC-008, T 번호 없음) | `backend/tests/test_preview_image.py` — 축소·좌우 반전, 두 화면이 열려 있을 때만 요청, 데이터 폴더에 흔적 없음 |
 | 화면 규칙(오버레이 키, NULL 각성 시간, 단계 표시 등) | `app/src/screens/screens.test.tsx`, `app/src/lib/*.test.ts` |
 | 설치 파일 (DEC-045, T 번호 없음) | `backend/scripts/build_runtime.py --check`(묶음 자체 점검), `app/e2e-packaged/packaged.spec.ts`(`npm run e2e:packaged`) |
+| 표정 LCD (DEC-046, T 번호 없음) | `backend/tests/test_lcd.py` — 가짜 시리얼 포트로 이름 확인·상태 전송·반복·재연결·보드 없음을, 가짜 시계 세션으로 이벤트 열림/닫힘과의 연결을, 설정 `lcd_flip`이 방향 바이트로 나가는 것을, 프레임별 눈꺼풀이 `'o'`·`'c'`로 나가고 관찰되지 않은 프레임에는 나가지 않는 것(DEC-047)을 본다. 프레임별 눈꺼풀 판정 자체는 `test_detection.py`. 실제 포트는 열지 않는다. 설정 화면의 항목은 `app/src/screens/screens.test.tsx`의 S14. 실물은 아래 "표정 LCD 실물 확인" |
 
 ## E2E가 실제로 확인하는 것
 
-`reference.spec.ts` — dev 빌드, 가상 카메라·마이크, 외부 API 대역, **전사는 실제 Faster-Whisper**:
+`reference.spec.ts` — dev 빌드, 가상 카메라·마이크, 외부 API 대역, **전사는 실제 Faster-Whisper**. DEC-048(전체 녹음) 뒤의 흐름이다:
 온보딩 → 기기 화면 → 20초 보정 → 세션 시작(더블클릭에도 1개) → 창 닫기 후에도 활성 시간·장치 유지 →
-눈 감김 시나리오 → +0 모바일 요청 → +10 재요청 → +20~21.5초 PC 경고(최상위·전체 화면·정적) →
-키보드 확인 → 창이 숨겨진 채 노트 완성(포커스 불변) → 근거 5곳 재생 위치 오차 ≤ 0.5초 →
-삭제 후 파일·조회 불가 → 트레이 일시정지·재개 → 세션 종료 → 앱 종료 후 backend·worker 프로세스 0.
+아래 보기는 졸음이 아님 → 눈 감김 시나리오 → +0 모바일 요청 → +10 재요청 → +20~21.5초 PC 경고(최상위·전체 화면·정적) →
+키보드 확인 → **세션 중에는 작업 0건·노트 0건, 쓰는 중인 `.part` 파일 하나** → 트레이 일시정지(녹음 길이가 멈춤)·재개 →
+트레이로 세션 종료 → 창이 숨겨진 채 **세션당 작업 하나**로 노트 완성(포커스 불변) → 노트 목록에 세션 노트 하나 →
+녹음 길이 ≈ 활성 시간, 일시정지는 gap 하나 → **졸았던 구간 하나**(20초 넘고 일시정지 전에 끝남), 전사 구간의 표시가 그 구간과 일치 →
+근거 최대 5곳과 졸았던 구간의 재생 위치 오차 ≤ 0.5초 → 노트 삭제 후 파일·조회 불가, 기록(이벤트)은 남음 →
+앱 종료 후 backend·worker 프로세스 0, 일반 로그에 전사 원문 없음.
 
-`resilience.spec.ts` — 배포 빌드에 `dev.*`·시험 훅·시뮬레이션 패널 없음 / 세션 중 backend 강제 종료 →
-트레이 오류 → 자동 재기동 → 세션 `interrupted`, 장치 꺼짐, 자동 재개 없음.
+`resilience.spec.ts` — 배포 빌드에 `dev.*`·시험 훅·시뮬레이션 패널 없음 / 녹음 중인 세션에서 backend 강제 종료 →
+트레이 오류 → 자동 재기동 → 세션 `interrupted`, 장치 꺼짐, 자동 재개 없음, **main이 화면에 "backend 살아 있음"을 다시 알림**(15초 안),
+그때까지의 녹음이 "중간에 끊긴 녹음"(`partial`)으로 남음.
 
 `check.spec.ts` — dev 빌드, 가상 카메라: 대시보드 버튼으로 별도 창이 열림(역할 `check`, Node·경로 없음) →
 시험 모드에서 카메라만 켜짐·영상과 특징점이 이 창에만 도착(메인 창에는 0) → 아래 보기는 보류 → 눈 감김 2초는 창에만 확정(세션·이벤트·경고 창 0) →
@@ -92,6 +98,22 @@ I0·P2·P4의 보조 측정 도구다.
 감지 규칙을 다른 사람·카메라에 맞춰 볼 때 쓴다. ReFocus 세션이 카메라를 쓰고 있으면 측정을 시작하지 않는다.
 영상은 저장하지 않지만 출력 파일에는 눈 주변 랜드마크 좌표가 들어가므로 분석이 끝나면 지운다.
 
+### 표정 LCD 실물 확인 (DEC-046 — 화면은 사람이 본다)
+
+준비: 보드를 **USB-A to C 케이블**로 연결한다. 포트는 한 프로그램만 열 수 있으므로 `check_lcd.py`를 쓸 때는 앱과 시리얼 모니터를 닫는다.
+`check_lcd.py`가 출력하는 `state=`는 펌웨어가 받은 값이지 화면에 그려진 그림이 아니다. 화면은 사람이 본 것만 기록한다.
+
+| 확인 | 절차 | 통과 조건 |
+| --- | --- | --- |
+| L-1 화면 | 보드에 전원이 들어온 직후 | 검은 바탕에 하늘색 둥근 눈 두 개가 가로로 놓이고 몇 초마다 깜빡인다. 화면이 계속 어두우면 백라이트 핀(`PIN_LCD_BL`), 거꾸로면 `LCD_ROTATION`(`firmware/platformio.ini`) |
+| L-2 두 표정 | `backend/`에서 `scripts/check_lcd.py` | 빨간 화난 눈 + 흔들림 + 테두리 깜빡임이 4초, 그 뒤 하늘색 눈. 전환이 눈에 띄게 늦지 않다 |
+| L-3 실제 판정 | `npm start` → 세션 시작 → 실제로 눈을 2초 넘게 감는다 | 확정과 함께 빨간 눈. 눈을 뜨고 약 3초 뒤(또는 확인을 누르면) 하늘색 눈 |
+| L-4 분리 | 세션 중 케이블을 뽑았다 다시 꽂는다 | 감지·알림은 그대로. 다시 꽂으면 수 초 안에 현재 상태의 표정 |
+| L-5 종료 | 빨간 눈일 때 앱을 종료한다 / 작업 관리자로 강제 종료한다 | 종료: 곧바로 하늘색. 강제 종료: 약 10초 뒤 하늘색 |
+| L-6 방향 | 앱의 `환경 설정 → 표정 LCD → 화면 위아래 뒤집기`를 켠다(또는 앱을 끄고 `scripts/check_lcd.py --flip`). 그 뒤 케이블을 뽑았다 꽂는다 | 켜면 곧바로 그림이 180° 돌아 전원 단자가 오른쪽일 때 바로 보인다. 다시 꽂아도 그 방향으로 켜진다. 끄면(`--upright`) 원래대로 |
+| L-8 눈 깜빡임 따라 하기 (DEC-047) | `npm start` → 세션 시작 → 화면을 보며 눈을 깜빡인다. 눈을 1초쯤 감았다 뜬다. 책상·키보드를 내려다본다. 얼굴을 카메라 밖으로 뺀다 | 깜빡일 때 LCD의 눈도 감겼다 뜬다(조금 늦는 것은 정상). 감고 있는 동안 LCD도 감고 있다. 내려다볼 때와 얼굴이 없을 때는 감지 않고, 그동안은 LCD가 스스로 깜빡인다. 세션을 멈추면 스스로 깜빡이는 눈으로 돌아간다 |
+| L-7 모서리 | 경고 표정을 띄워 빨간 테두리의 네 모서리를 본다 | 테두리가 유리의 둥근 모서리를 따라 돌고 잘리지 않는다. 잘리면 `LCD_CORNER_RADIUS`를 올리고, 모서리에 검은 틈이 보이면 내린다 |
+
 ## 아직 설계만 있고 실행하지 않은 측정 (PRD 7장·22장)
 
 참가자 5명 × 모의 징후 8회 감지율과 정상 5시간 오탐, 실물 20회 푸시 지연, 실제 장치 동기 오차,
@@ -121,4 +143,4 @@ I0·P2·P4의 보조 측정 도구다.
 | API 200 / 실제 기기 미수신 | 응답 ID는 요청 성공만 증명 | 미통과 |
 | 재접속 / 만료된 알림 | TTL 30초 경과분 처리 여부 | 오래된 이벤트 재발송 금지 |
 
-- **기준 시나리오:** 준비 → 보정 → 세션 시작 → 트레이 숨김 → 졸음 확정 → 모바일 알림 → PC 경고 → 각성 확인 → 로컬 전사·허가된 요약 → 원음 근거 재생 → 삭제 → 앱 종료. (실물과 시뮬레이션은 실행 ID 분리)
+- **기준 시나리오:** 준비 → 보정 → 세션 시작 → 트레이 숨김 → 졸음 확정 → 모바일 알림 → PC 경고 → 각성 확인 → 세션 종료 → 세션 전체의 로컬 전사·허가된 요약 → 노트에서 졸았던 구간 확인 → 원음 근거 재생 → 삭제 → 앱 종료. (실물과 시뮬레이션은 실행 ID 분리. DEC-048 전에는 각성 확인 직후에 이벤트 구간만 전사·요약했다)

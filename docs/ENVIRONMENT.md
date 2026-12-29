@@ -1,6 +1,6 @@
 # ReFocus — 환경
 
-OS·런타임·lockfile·모델 해시와, 이 PC에서 실제로 잰 값. 기록일 2026-12-09, 설치 파일 항목은 2026-12-10.
+OS·런타임·lockfile·모델 해시와, 이 PC에서 실제로 잰 값. 기록일 2026-12-09, 설치 파일 항목은 2026-12-10, 표정 LCD 항목은 2026-12-29.
 
 ## 기준 장비 (I0에서 확인)
 
@@ -15,7 +15,7 @@ OS·런타임·lockfile·모델 해시와, 이 PC에서 실제로 잰 값. 기�
 
 | 구성 | 버전 | 비고 |
 | --- | --- | --- |
-| Python | 3.11.9 x64 | `backend/.venv` |
+| Python | 3.11.9 x64 | `backend/.venv`. 바탕이 되는 설치는 `%LOCALAPPDATA%\Programs\Python\Python311`(2026-12-29에 다시 설치 — 아래 "알려진 환경 주의") |
 | Electron | 45.6.2 | 탑재 Node 24.23.0, Chromium 156.0.8078.129 |
 | 빌드용 Node / npm | 26.14.0 / 11.21.3 | 명세 후보는 Node 24. Electron 탑재 Node와 별개다 (D-21) |
 | React / Vite / TypeScript | 19.3.1 / 8.4.2 / 7.0.2 | |
@@ -27,6 +27,9 @@ OS·런타임·lockfile·모델 해시와, 이 PC에서 실제로 잰 값. 기�
 | CUDA 런타임 (pip) | nvidia-cublas-cu12 12.9.2.10, nvidia-cudnn-cu12 9.29.0.40 | 없으면 CPU int8로 동작 |
 | keyring | 25.7.0 | WinVaultKeyring (Windows 자격 증명 관리자) |
 | electron-builder | 26.18.0 | 설치 파일 빌드 전용(devDependency). NSIS 3.0.4.1 |
+| pyserial | 3.5 | 표정 LCD 연결(DEC-046). 없어도 backend는 뜨고 LCD만 찾지 못한다 |
+| PlatformIO Core | 6.2.0 | 펌웨어 빌드 전용. `%USERPROFILE%\.platformio\penv`(Python 3.14로 만든 별도 환경). platform espressif32 9.0.0, Arduino core 4.0.0, esptool 5.4.0 |
+| Adafruit GFX / ST7735·ST7789 / BusIO | 2.0.1 / 1.12.0 / 1.17.4 | 펌웨어 라이브러리. `firmware/platformio.ini`에 고정 |
 
 고정 파일: `backend/requirements.txt`(직접 의존성), `backend/requirements-gpu.txt`(선택),
 `backend/requirements.lock`(pip freeze), `app/package-lock.json`.
@@ -59,7 +62,8 @@ npm ci
 | `npm run start:dev` | dev | `%APPDATA%\ReFocus-dev\data` | 실제 장치 또는 S02의 시뮬레이션 패널. 외부 API는 기본 대역(실제 호출이 나가지 않는다. 네트워크 자체를 막는 것은 아니다 — DEC-035) |
 
 환경 변수(main → backend): `REFOCUS_TOKEN`, `REFOCUS_DATA_DIR`, `REFOCUS_BUILD`, `REFOCUS_PARENT_PID`.
-시험용: `REFOCUS_USER_DATA`(프로필 격리), `REFOCUS_SECRET_STORE=memory`·`REFOCUS_DEV_STT`(dev 빌드에서만 전달).
+시험용: `REFOCUS_USER_DATA`(프로필 격리), `REFOCUS_SECRET_STORE=memory`·`REFOCUS_DEV_STT`(dev 빌드에서만 전달),
+`REFOCUS_LCD=off`(표정 LCD의 시리얼 포트를 찾지도 열지도 않는다. E2E가 켠다. 배포 빌드에도 전달된다).
 모델 위치를 바꾸려면 `REFOCUS_MODEL_DIR`.
 
 키 입력은 앱의 S02/S14에서 한다. Pushover 사용자 키·앱 토큰, OpenAI API 키는 자격 증명 관리자에만 저장된다.
@@ -98,6 +102,42 @@ npm run e2e:packaged  # 패키징된 ReFocus.exe 기동 시험. 설치본은 REF
 설치본의 Python은 `python311._pth`로 격리돼 `PYTHON*` 환경 변수를 읽지 않는다. 그래서 main이 `-u`를 인자로 준다.
 `REFOCUS_*` 변수는 그대로 backend에 전달된다(`REFOCUS_USER_DATA`로 프로필을 격리해 시험할 수 있다).
 
+## 표정 LCD (DEC-046)
+
+없어도 되는 선택 하드웨어다. 앱을 돌리는 데 PlatformIO는 필요 없고, 펌웨어를 고쳐 다시 올릴 때만 쓴다.
+
+| 항목 | 값 (2026-12-29, 이 PC) |
+| --- | --- |
+| 보드 | Waveshare ESP32-S3-LCD-1.47B — ESP32-S3 (QFN56) rev v0.2, 내장 PSRAM 8 MB, flash 16 MB(quad), 1.47인치 ST7789 172×320 |
+| PC에서 보이는 모습 | `USB 직렬 장치(COM3)`, VID 303A · PID 1001("USB JTAG/serial debug unit"). COM 번호는 PC와 꽂은 자리에 따라 달라지고, 앱은 번호가 아니라 USB ID로 찾는다 |
+| 케이블 | USB-A to C. 계획서에 따르면 C to C 직결은 보드의 CC 저항 문제로 안 잡힐 수 있다(이 PC에서 C to C는 해 보지 않았다) |
+| LCD 핀 | MOSI 45, SCLK 40, CS 42, DC 41, RST 39, 백라이트 46. 백라이트는 Waveshare 위키의 1.47B 표를 따랐고 계획서에는 48로 적혀 있었다. 이 설정으로 기록한 뒤 사용자가 "화면 잘 나와"라고 알렸다(2026-12-29) |
+| 화면 모서리 | 유리의 네 모서리가 둥글다(모서리 픽셀은 주소만 있고 보이지 않는다). 반지름은 Waveshare·Adafruit 문서에 없어 `LCD_CORNER_RADIUS` = 46픽셀로 넉넉하게 잡았다. 이 값으로 그린 테두리를 사용자가 보고 잘 나온다고 알렸다(2026-12-29) |
+| 그리는 방향 | 기본은 전원(USB) 단자가 왼쪽일 때 바로 보이는 방향. 앱의 설정 `lcd_flip`이 `'f'`(180° 돌림)·`'n'`(바로)을 보내고 보드가 flash(NVS)에 기억한다. PC에서 보드를 재시작시켜도 `flip=1`이 남는 것을 확인했다 |
+| 눈 깜빡임 따라 하기 | 펌웨어 프로토콜 3. 세션 중 `'c'`(감음)·`'o'`(뜸)를 받아 눈을 따라 감고 뜬다. 감은 눈은 최소 120 ms 보여 주고 100 ms에 걸쳐 뜬다. 카메라는 15fps(프레임 간격 약 67 ms), 화면 한 장 그리기는 약 36 ms — 실제 깜빡임보다 얼마나 늦는지는 재지 않았다 (DEC-047) |
+| 펌웨어 크기 | 318,909 B (앱 영역의 4.9%), 정적 RAM 23 kB + 화면 버퍼 110 kB. PSRAM은 쓰지 않는다 |
+| 응답 | 이름 질문 `'?'`에 1~3 ms. 경고 표정 중에는 한 장면 그리는 시간(약 36 ms)만큼 늦어질 수 있다 |
+| 출고 펌웨어 백업 | `firmware/backup/factory-16MB.bin`, 16,777,216 B, sha256 `621e89abc8cd1b925df65e10111b50879ea3393105ed82be8e27731072a4fae5` (git 제외) |
+
+```bash
+# PlatformIO를 처음 설치할 때 (아무 Python 3으로 만든 별도 환경. backend/.venv와 섞지 않는다)
+py -3 -m venv ~/.platformio/penv
+~/.platformio/penv/Scripts/python -m pip install platformio
+
+cd firmware
+~/.platformio/penv/Scripts/pio run -t upload       # 빌드 + 기록. 첫 빌드는 툴체인을 내려받아 약 12분, 그 뒤는 수 분
+~/.platformio/penv/Scripts/pio device monitor      # 115200. 1 / 0 / c / o / f / n / ? 를 손으로 보내 볼 수 있다
+
+# 출고 펌웨어로 되돌리기
+~/.platformio/packages/tool-esptool/esptool --chip esp32s3 --port COM3 write-flash 0 backup/factory-16MB.bin
+```
+
+- 포트는 한 번에 한 프로그램만 연다. 앱이 떠 있으면 앱이 포트를 쥐고 있으므로, 펌웨어 기록·시리얼 모니터·`check_lcd.py`는 앱을 끄고 한다.
+  반대로 시리얼 모니터가 열려 있으면 앱은 LCD를 찾지 못하고 3초마다 다시 시도한다.
+- 기록이 보드에 닿지 않으면 BOOT를 누른 채 RESET을 눌렀다 떼고 BOOT를 뗀 뒤 다시 기록한다(Waveshare 위키의 절차. 이 PC에서는 그럴 필요가 없었다).
+- 포트를 열 때 DTR·RTS를 내려 둔다. 이 칩에서는 그 선의 변화가 재시작 신호이기 때문이다. 포트를 닫았다 열어도 보드가 재시작하지 않는 것을 확인했다.
+- PlatformIO와 툴체인은 `%USERPROFILE%\.platformio`에 설치된다(용량은 재지 않았다). 지워도 앱에는 영향이 없고, 다음 펌웨어 빌드 때 다시 내려받는다.
+
 ## 이 PC에서 잰 값
 
 조건을 함께 읽을 것. PRD 7장의 목표 달성 선언이 아니다.
@@ -119,6 +159,13 @@ npm run e2e:packaged  # 패키징된 ReFocus.exe 기동 시험. 설치본은 REF
 
 ## 알려진 환경 주의
 
+- **venv는 그것을 만든 Python 3.11 설치에 기대고 있다. 그 Python을 지우면 앱이 뜨지 않는다.** 2026-12-29에 실제로 그랬다: `%LOCALAPPDATA%\Programs\Python\Python311`의
+  `python.exe`가 없었고(폴더에는 `Lib`·`Scripts`·`include`만 남아 있었다. 수정일 2026-12-15, 그 자리에 Python 3.14가 설치돼 있었다) `.venv\Scripts\python.exe`는 `No Python at …`으로 끝났다.
+  main은 venv의 `python.exe` 파일이 있기만 하면 그것을 쓰므로 `npm start`·`npm run start:dev`·`npm run e2e`·`npm run dist`가 backend를 띄우지 못하는 상태였다.
+  - **같은 날 고쳤다(사용자 요청).** `winget`으로 Python 3.11.9를 사용자 범위로 같은 폴더에 다시 설치했다(PATH와 `py` 런처는 건드리지 않음 — `py`의 기본은 3.14 그대로, `py -3.11`이 다시 된다).
+    venv는 다시 만들지 않았다: 기존 venv가 그대로 살아났고 `pip freeze`가 `requirements.lock`과 같았다. 그 뒤 `pyserial==3.5`만 설치했고 `pip freeze`는 고친 lock과 다시 같다.
+  - 고치기 전의 Pytest는 `app/stage/python/python.exe`(설치 파일용으로 복사해 둔 Python 3.11.9)에 venv의 site-packages를 경로로 얹어 돌렸다. venv가 또 깨지면 같은 방법을 쓸 수 있다.
+- pyserial이 없는 환경에서는 앱이 떠도 표정 LCD를 찾지 않고 `backend.log`에 `pyserial is not installed` 한 줄만 남긴다. 오류는 내지 않는다.
 - backend에 stdin 파이프를 물려 블로킹으로 읽으면 Windows에서 자식 프로세스(STT worker)가 시작 중에 멈춘다. stdin은 `ignore`로 둔다 (D-13).
 - 카메라 이름은 느린 OS 조회라서 백그라운드로 가져와 캐시한다. 카메라 열기는 이를 기다리지 않는다.
 - 콘솔이 cp949면 `•` 같은 문자를 출력하다 실패한다. 스크립트는 `PYTHONIOENCODING=utf-8`로 실행한다.

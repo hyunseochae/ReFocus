@@ -27,7 +27,7 @@
 | S09 PC 경고 | 별도 창 `#/overlay` | `Overlay.tsx` |
 | S10 복구 진행 | `#/recovery` | `Recovery.tsx` |
 | S11 노트 목록 | `#/notes` | `NotesList.tsx` |
-| S12 노트 상세 | `#/notes/<eid>` | `NoteDetail.tsx`, `AudioPlayer` |
+| S12 노트 상세 | `#/notes/<sid>` (세션당 노트 하나, DEC-048) | `NoteDetail.tsx`(졸았던 구간 카드·표시), `AudioPlayer`(졸았던 구간·음성 누락 막대) |
 | S13 학습 기록 | `#/history[/<sid>]` | `History.tsx` (일별 통계·차트 없음 — FR-37은 P1) |
 | S14 환경 설정 | `#/settings` | `Settings.tsx` |
 | S15 오류·연결 실패 | `#/errors` | `Errors.tsx` |

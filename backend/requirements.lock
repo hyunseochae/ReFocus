@@ -52,6 +52,7 @@ pydantic==2.14.4
 pydantic_core==2.50.5
 Pygments==2.21.0
 pyparsing==3.3.3
+pyserial==3.5
 pytest==9.2.0
 python-dateutil==4.0.0
 pywin32-ctypes==0.2.3

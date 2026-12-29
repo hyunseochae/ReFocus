@@ -15,6 +15,11 @@ app/playwright-report/
 app/stage/
 app/release/
 
+# expression LCD firmware (DEC-046): PlatformIO build output, and the flash image read
+# off the board before the first upload
+firmware/.pio/
+firmware/backup/
+
 # local models (prepared with backend/scripts/prepare_models.py)
 backend/models/
 

@@ -956,6 +956,17 @@ select.input {
   box-shadow: 0 0 0 2px var(--c-surface);
 }
 
+/* A range the user dozed through, drawn over the track (DEC-048). */
+.player__dozed {
+  position: absolute;
+  top: 7px;
+  height: 8px;
+  min-width: 3px;
+  border-radius: 4px;
+  background: var(--c-warning);
+  opacity: 0.85;
+}
+
 .player__gap {
   position: absolute;
   top: 5px;

@@ -93,7 +93,7 @@ export function toApiCall(name: CommandName, payload: unknown): ApiCall {
       return {
         method: 'PATCH',
         path: '/settings',
-        body: pick(obj(payload), ['buffer_min', 'sensitivity', 'retention_days', 'prevent_sleep', 'camera_id', 'mic_id', 'summary_model', 'monthly_budget_usd']),
+        body: pick(obj(payload), ['sensitivity', 'retention_days', 'prevent_sleep', 'camera_id', 'mic_id', 'summary_model', 'monthly_budget_usd', 'lcd_flip']),
       };
     case 'secrets.get':
       return { method: 'GET', path: '/secrets' };
@@ -110,9 +110,9 @@ export function toApiCall(name: CommandName, payload: unknown): ApiCall {
     case 'notes.list':
       return { method: 'GET', path: '/notes' };
     case 'notes.get':
-      return { method: 'GET', path: `/notes/${id(obj(payload).eid)}` };
+      return { method: 'GET', path: `/notes/${id(obj(payload).sid)}` };
     case 'notes.mark_seen':
-      return { method: 'POST', path: `/notes/${id(obj(payload).eid)}/seen` };
+      return { method: 'POST', path: `/notes/${id(obj(payload).sid)}/seen` };
     case 'jobs.retry':
       return { method: 'POST', path: `/jobs/${id(obj(payload).jid)}/retry` };
     case 'history.list':
@@ -121,7 +121,7 @@ export function toApiCall(name: CommandName, payload: unknown): ApiCall {
       return { method: 'GET', path: `/sessions/${id(obj(payload).sid)}` };
     case 'data.delete': {
       const p = obj(payload);
-      if (p.scope === 'event') return { method: 'DELETE', path: `/events/${id(p.eid)}` };
+      if (p.scope === 'note') return { method: 'DELETE', path: `/notes/${id(p.sid)}` };
       if (p.scope === 'session') return { method: 'DELETE', path: `/sessions/${id(p.sid)}` };
       if (p.scope === 'all') return { method: 'DELETE', path: '/data' };
       throw new BridgeFailure(422, 'bad_request');

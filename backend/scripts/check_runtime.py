@@ -69,9 +69,12 @@ def main() -> int:
     import soxr
     import uvicorn
     import websockets
+    # Expression LCD (DEC-046). The backend survives without pyserial, so a stage that lost
+    # it would look healthy and simply never find the display: fail here instead.
+    import serial.tools.list_ports  # noqa: F401
 
     import refocus.activity, refocus.alerts, refocus.api, refocus.db, refocus.devices, refocus.keystore  # noqa: E401, F401
-    import refocus.orchestrator, refocus.summary, refocus.worker  # noqa: E401, F401
+    import refocus.lcd, refocus.orchestrator, refocus.summary, refocus.worker  # noqa: E401, F401
 
     print(
         f"  python {sys.version.split()[0]} | fastapi {fastapi.__version__} uvicorn {uvicorn.__version__} websockets {websockets.__version__}"

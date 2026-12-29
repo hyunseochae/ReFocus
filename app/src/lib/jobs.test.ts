@@ -109,7 +109,7 @@ describe('job helpers', () => {
   it('changes its signature when a job moves', () => {
     const base: JobView = {
       jid: 'j1',
-      eid: 'e1',
+      sid: 's1',
       phase: 'PENDING',
       failed_stage: null,
       attempt: 1,

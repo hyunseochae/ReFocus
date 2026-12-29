@@ -68,10 +68,56 @@ class Rig:
         )
 
     def start(self, recording: str = "permitted", external: bool = False) -> dict:
+        self.started_with = (recording, external)
         snap = self.orch.start_session(recording, external)
         if recording == "permitted" and self.mic.is_open:
             self.begin_audio()
         return snap
+
+    def stop(self) -> dict:
+        """End the session: the recording is sealed and its one job is queued (DEC-048).
+        A few loop passes follow, as they would within a fraction of a second in the running
+        backend: dispatch the job, take the transcript, take the summary."""
+        snap = self.orch.session_action(None, "stop")
+        for _ in range(4):
+            self.orch.tick()
+        return snap
+
+    def resume(self) -> dict:
+        snap = self.orch.session_action(None, "resume")
+        if self.mic.is_open:
+            self.orch.on_audio_start(self.clock.now_ms())  # the counter keeps running: one file
+        return snap
+
+    def doze(self, answer: str | None = "awake", closed_ms: int = 2_050) -> str:
+        """Eyes shut until the event is confirmed, then the user's answer (None: none yet)."""
+        self.close_eyes(closed_ms)
+        assert self.orch.event is not None, "no event was confirmed"
+        eid = self.orch.event.eid
+        if answer is not None:
+            self.orch.ack(eid, answer, f"cmd-{eid}")
+        return eid
+
+    def record_session(self, ms: int = 6_000, doze: bool = True) -> str:
+        """A whole recorded session, start to stop, with one dozed range in it. Uses the
+        permissions of the last start(); starts a session when none is running."""
+        if self.orch.session is None:
+            self.start(*getattr(self, "started_with", ("permitted", False)))
+        sid = self.orch.session.sid
+        self.run(ms // 2, step=200)
+        if doze:
+            self.doze()
+        self.run(ms - ms // 2, step=200)
+        self.stop()
+        return sid
+
+    def crash(self) -> None:
+        """The backend dies: nothing is sealed or closed in an orderly way. The recording's
+        file handle is released, as the OS does for a dead process."""
+        rec = self.orch.session.recorder if self.orch.session is not None else None
+        if rec is not None and not rec.closed:
+            rec._f.close()
+            rec.closed = True
 
     def begin_audio(self) -> None:
         self.sent_samples = 0
@@ -126,7 +172,10 @@ class Rig:
         return self.db.all("SELECT * FROM event ORDER BY detected_ms")
 
     def clips(self) -> list:
-        return self.db.all("SELECT * FROM clip ORDER BY start_ms")
+        return self.db.all("SELECT * FROM clip ORDER BY created_utc, rowid")
+
+    def clip(self, sid: str):
+        return self.db.one("SELECT * FROM clip WHERE sid = ?", (sid,))
 
     def jobs(self) -> list:
         return self.db.all("SELECT * FROM job ORDER BY created_utc, rowid")

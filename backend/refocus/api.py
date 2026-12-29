@@ -206,20 +206,26 @@ def create_app(orch: Orchestrator, token: str, on_shutdown: Callable[[], None] |
         with orch.lock:
             return views.notes_list(orch.db)
 
-    @app.get("/notes/{eid}")
-    def note(eid: str) -> dict:
+    @app.get("/notes/{sid}")
+    def note(sid: str) -> dict:
         with orch.lock:
-            return views.note_detail(orch.db, eid)
+            return views.note_detail(orch.db, sid)
 
-    @app.post("/notes/{eid}/seen")
-    def note_seen(eid: str) -> dict:
-        return orch.mark_seen(eid)
+    @app.post("/notes/{sid}/seen")
+    def note_seen(sid: str) -> dict:
+        return orch.mark_seen(sid)
+
+    @app.delete("/notes/{sid}", status_code=202)
+    def delete_note(sid: str) -> dict:
+        return orch.delete("note", sid)
 
     @app.get("/clips/{cid}/audio")
     def clip_audio(cid: str, request: Request) -> Response:
         with orch.lock:
             row = orch.db.one(
-                "SELECT c.path, c.bytes, e.deleting FROM clip c JOIN event e ON e.eid = c.eid WHERE c.cid = ?", (cid,)
+                "SELECT c.path, c.bytes, s.deleting FROM clip c JOIN session s ON s.sid = c.sid"
+                " WHERE c.cid = ? AND c.sealed = 1",
+                (cid,),
             )
         if row is None:
             raise ApiError(404, "not_found")
@@ -284,10 +290,6 @@ def create_app(orch: Orchestrator, token: str, on_shutdown: Callable[[], None] |
     def history_detail(sid: str) -> dict:
         with orch.lock:
             return views.history_detail(orch.db, sid, _live())
-
-    @app.delete("/events/{eid}", status_code=202)
-    def delete_event(eid: str) -> dict:
-        return orch.delete("event", eid)
 
     @app.delete("/sessions/{sid}", status_code=202)
     def delete_session(sid: str) -> dict:

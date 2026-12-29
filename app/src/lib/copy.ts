@@ -304,26 +304,26 @@ export const APP_ERROR_COPY: Record<AppErrorCode, AppErrorCopy> = {
     title: '로컬 전사 모델이 없습니다',
     what: '전사 모델이 준비되지 않아 복구 노트를 만들 수 없습니다. 원음은 보존합니다.',
     affected: ['로컬 전사', '요약'],
-    retained: ['졸음 징후 감지', '알림', '이벤트 음성 보존'],
+    retained: ['졸음 징후 감지', '알림', '세션 녹음'],
     steps: ['인터넷이 연결된 곳에서 모델을 미리 내려받으세요(설치 안내 참조).', '준비되면 복구 진행 화면에서 전사부터 다시 실행하세요.'],
     action: { label: '복구 진행 보기', route: '/recovery' },
     tone: 'warning',
   },
   storage_blocked: {
     title: '저장 공간이 부족합니다',
-    what: '디스크 여유가 500MB 미만이거나 사용자 자료가 2GB에 도달했습니다. 새 음성 보존을 멈췄습니다.',
-    affected: ['새 이벤트 음성 보존', '새 복구 노트'],
+    what: '디스크 여유가 500MB 미만이거나 사용자 자료가 2GB에 도달했습니다. 녹음을 멈췄습니다.',
+    affected: ['이 세션의 나머지 녹음', '새 세션의 녹음과 노트'],
     retained: ['졸음 징후 감지', '알림', '기존 노트(임의로 지우지 않습니다)'],
-    steps: ['환경 설정에서 만료 정리 기간을 줄이거나 필요 없는 세션을 직접 삭제하세요.', '공간이 확보되면 다음 이벤트부터 다시 보존합니다.'],
+    steps: ['환경 설정에서 만료 정리 기간을 줄이거나 필요 없는 세션을 직접 삭제하세요.', '공간이 확보되면 다음 세션부터 다시 녹음합니다. 그때까지 녹음된 부분은 남아 있습니다.'],
     action: { label: '저장 공간 관리', route: '/settings' },
     tone: 'warning',
   },
   clip_write_failed: {
-    title: '음성 파일을 저장하지 못했습니다',
-    what: '이벤트 음성 기록에 실패했습니다. 누락 범위를 기록했고 감지는 계속합니다.',
-    affected: ['해당 이벤트의 복구 노트'],
-    retained: ['졸음 징후 감지', '알림', '다른 이벤트의 기록'],
-    steps: ['저장 공간과 폴더 권한을 확인하세요.', '학습 기록에서 해당 이벤트의 누락 표시를 확인할 수 있습니다.'],
+    title: '녹음을 저장하지 못했습니다',
+    what: '세션 녹음을 디스크에 쓰지 못해 녹음을 멈췄습니다. 그때까지 쓴 부분은 남기고, 감지는 계속합니다.',
+    affected: ['이 세션의 나머지 녹음과 그 부분의 노트'],
+    retained: ['졸음 징후 감지', '알림', '이미 저장된 녹음과 다른 세션의 노트'],
+    steps: ['저장 공간과 폴더 권한을 확인하세요.', '세션을 종료하면 저장된 데까지로 노트를 만듭니다.'],
     action: { label: '학습 기록 보기', route: '/history' },
     tone: 'warning',
   },
@@ -359,7 +359,7 @@ export function deviceStateCopy(kind: 'camera' | 'mic', d: DeviceStatus): { text
   if (d.state === 'on') {
     return {
       text: '켜짐',
-      detail: kind === 'camera' ? '프레임에서 특징만 추출하고 영상은 폐기합니다' : '최근 구간만 RAM에 보관합니다',
+      detail: kind === 'camera' ? '프레임에서 특징만 추출하고 영상은 폐기합니다' : '세션 전체를 이 PC에 녹음합니다',
       tone: 'success',
     };
   }
@@ -382,7 +382,9 @@ export function deviceStateCopy(kind: 'camera' | 'mic', d: DeviceStatus): { text
       : d.reason === 'paused'
         ? '일시정지 중이라 닫혀 있습니다'
         : d.reason === 'storage_blocked'
-          ? '저장 공간 부족으로 보존을 멈췄습니다'
+          ? '저장 공간 부족으로 녹음을 멈췄습니다'
+          : d.reason === 'write_failed'
+            ? '녹음 파일에 쓰지 못해 닫았습니다'
           : d.reason === 'disconnected'
             ? `${noun} 연결이 끊겼습니다`
             : d.reason === 'no_device'
@@ -456,7 +458,7 @@ export function pauseReasonCopy(reason: SessionView['pause_reason']): { title: s
     default:
       return {
         title: '일시정지 중입니다',
-        body: '카메라와 마이크를 닫았고 학습 시간도 멈췄습니다. RAM에 있던 음성은 비웠습니다.',
+        body: '카메라와 마이크를 닫았고 학습 시간도 멈췄습니다. 지금까지의 녹음은 그대로 있고, 멈춘 동안은 녹음하지 않습니다.',
       };
   }
 }

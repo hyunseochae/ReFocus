@@ -538,3 +538,41 @@ def test_head_down_persisting_is_evidence_while_an_alert_is_open():
     assert out.drowsy_evidence is True
     out = tl.run(500)
     assert out.drowsy_evidence is False
+
+
+# ----------------------------------------------------------------------------- lids per frame (DEC-047)
+def test_lids_are_reported_frame_by_frame_with_no_delay():
+    d = Detector(BASE)
+    assert d.feed(frame(100)).lids == "open"
+    assert d.feed(frame(170, CLOSED)).lids == "closed"  # the first closed frame, not after 200 ms
+    assert d.feed(frame(240, CLOSED)).lids == "closed"
+    assert d.feed(frame(310)).lids == "open"  # and open again on the first open frame
+
+
+def test_lids_follow_the_sensitivity_boundary():
+    half = 0.30 * 0.38  # r = 0.38: closed for "high" (0.42), open for "standard" (0.35)
+    assert Detector(BASE, "high").feed(frame(100, half)).lids == "closed"
+    assert Detector(BASE, "standard").feed(frame(100, half)).lids == "open"
+
+
+def test_lids_are_unknown_when_they_were_not_observed():
+    d = Detector(BASE)
+    d.feed(frame(100))
+    assert d.feed(frame(170, None)).lids is None  # no face
+    assert d.feed(Frame.invalid(240, "turned")).lids is None  # turned away
+    assert d.tick(600).lids is None  # no frame at all
+
+
+def test_closed_looking_lids_are_not_reported_where_judgement_is_held():
+    tl = Timeline()
+    tl.run(3000)  # the open-eye pose settles at pitch 0
+    # Head down toward the keyboard: the eye is hidden, open or not.
+    assert tl.run(300, **KEYBOARD).lids is None
+    assert tl.run(300, ear=OPEN, pitch=KEYBOARD["pitch"]).lids == "open"  # seen open is still open
+    # Hands on the keyboard with lowered eyes and the head up.
+    typing = Detector(BASE)
+    typing.feed(frame(100))
+    out = typing.feed(Frame(t_ms=170, valid=True, ear=CLOSED, pitch_deg=0.0, yaw_deg=0.0, input_idle_ms=500))
+    assert out.lids is None and out.hold == "typing"
+    out = typing.feed(Frame(t_ms=240, valid=True, ear=OPEN, pitch_deg=0.0, yaw_deg=0.0, input_idle_ms=500))
+    assert out.lids == "open"

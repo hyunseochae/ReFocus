@@ -42,6 +42,7 @@ Level = Literal["normal", "suspect"]
 FaceState = Literal["ok", "unrecognized", "away"]
 ConfirmReason = Literal["eye_closure", "nod_pattern", "head_down"]
 Hold = Literal["typing", "looking_down", "turned"]
+Lids = Literal["open", "closed"]
 
 # The open-eye pose never drifts further above (more raised than) the most lowered open-eye
 # pose this session has seen in the last few minutes.
@@ -103,6 +104,10 @@ class DetectorOutput:
     hold: Hold | None = None
     r: float | None = None
     pitch_down_deg: float | None = None  # relative to the recent open-eye pose
+    # The lids as seen in this one frame, for the expression LCD to mirror (DEC-047). None
+    # whenever they were not observed: no face, turned away, or a closed-looking lid in a
+    # frame where judgement is held (head down, hands on the keyboard). Never a guess.
+    lids: Lids | None = None
 
 
 @dataclass
@@ -191,6 +196,10 @@ class Detector:
         out.pitch_down_deg = head_low
 
         self._update_closure(t, r, lowered, typing)
+        if r >= self.close_threshold:
+            out.lids = "open"
+        elif self._hold is None:  # the same frames the closure timer counts
+            out.lids = "closed"
         self._update_head_down(t, r, lowered, typing)
         self._update_nod(t, head_low)
         self._update_awake_hold(t, r, out)

@@ -6,7 +6,7 @@ export function ExternalSummaryDisclosure() {
       <dl className="disclosure__list">
         <div>
           <dt>목적</dt>
-          <dd>놓친 구간의 전사에서 근거가 연결된 복구 노트를 만듭니다.</dd>
+          <dd>녹음한 강의 전체의 전사에서 근거가 연결된 노트를 만듭니다. 세션을 종료할 때 한 번 요청합니다.</dd>
         </div>
         <div>
           <dt>받는 곳</dt>
@@ -14,7 +14,7 @@ export function ExternalSummaryDisclosure() {
         </div>
         <div>
           <dt>보내는 범위</dt>
-          <dd>해당 이벤트 구간의 전사 텍스트와 구간 ID만 보냅니다. 원음·영상·강의명은 보내지 않습니다.</dd>
+          <dd>이 세션 전체의 전사 텍스트와 구간 ID만 보냅니다. 원음·영상·강의명, 그리고 어디서 졸았는지는 보내지 않습니다.</dd>
         </div>
         <div>
           <dt>비용</dt>

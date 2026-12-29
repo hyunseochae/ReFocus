@@ -26,7 +26,7 @@ export function AwakeValue({ awakeMs }: { awakeMs: number | null }) {
   );
 }
 
-function EventCard({ event, onChanged }: { event: EventRecord; onChanged: () => void }) {
+function EventCard({ event, notePathname, onChanged }: { event: EventRecord; notePathname: string | null; onChanged: () => void }) {
   const [observing, setObserving] = useState(false);
   const reaction = reactionCopy(event.reaction);
 
@@ -39,7 +39,7 @@ function EventCard({ event, onChanged }: { event: EventRecord; onChanged: () => 
         </div>
         <div className="event-record__chips">
           <Chip tone={reaction.tone}>{reaction.text}</Chip>
-          {event.incomplete && <Chip tone="warning">불완전 — 봉인되지 않은 녹음</Chip>}
+          {event.incomplete && <Chip tone="warning">불완전 — 비정상 종료 때 열려 있던 이벤트</Chip>}
         </div>
       </header>
 
@@ -49,24 +49,14 @@ function EventCard({ event, onChanged }: { event: EventRecord; onChanged: () => 
             <AwakeValue awakeMs={event.awake_ms} />
           </Row>
           <Row label="닫힌 시각">{event.closed_utc ? formatTime(event.closed_utc) : <span className="empty-value">—</span>}</Row>
-          <Row label="처리 결과">
-            <span className="result-cell">
-              {event.has_note ? (
-                <RouteLink to={notePath(event.eid)}>복구 노트 열기</RouteLink>
-              ) : event.job ? (
-                <RouteLink to="/recovery">{jobHeadline(event.job)}</RouteLink>
-              ) : event.clip ? (
-                <RouteLink to={notePath(event.eid)}>{event.clip.partial ? '부분 녹음만 보존' : '녹음 보존'}</RouteLink>
-              ) : (
-                <span className="muted">보존된 음성 없음</span>
-              )}
-              {event.clip && (
-                <span className="muted">
-                  보존 구간 {formatDuration(event.clip.duration_ms)}
-                  {event.clip.partial ? ' (부분)' : ''}
-                </span>
-              )}
-            </span>
+          <Row label="노트에서">
+            {event.reaction === 'false_alarm' ? (
+              <span className="muted">오탐으로 응답해 졸음 구간으로 표시하지 않습니다</span>
+            ) : notePathname ? (
+              <RouteLink to={notePathname}>강의 노트에서 이 구간 보기</RouteLink>
+            ) : (
+              <span className="muted">이 세션에는 녹음이 없습니다</span>
+            )}
           </Row>
         </div>
         <div>
@@ -149,10 +139,30 @@ function SessionDetailView({ detail, onChanged }: { detail: SessionDetail; onCha
             <dt>활성 구간</dt>
             <dd>{detail.intervals.length}개</dd>
           </div>
+          <div>
+            <dt>강의 노트</dt>
+            <dd>
+              {detail.has_note ? (
+                <span className="result-cell">
+                  <RouteLink to={notePath(detail.sid)}>
+                    {detail.job && detail.job.phase !== 'COMPLETED' ? jobHeadline(detail.job) : '노트 열기'}
+                  </RouteLink>
+                  {detail.clip && (
+                    <span className="muted">
+                      녹음 {formatDuration(detail.clip.duration_ms)}
+                      {detail.clip.partial ? ' (끝까지 저장되지 않음)' : ''}
+                    </span>
+                  )}
+                </span>
+              ) : (
+                <span className="muted">{detail.recording === 'permitted' ? '녹음 없음' : '감지 전용 — 녹음 없음'}</span>
+              )}
+            </dd>
+          </div>
         </dl>
         {detail.status === 'interrupted' && (
           <InlineAlert tone="warning" title="비정상 종료로 중단된 세션입니다">
-            마지막 구간의 끝은 재시작 때 기록했습니다. 봉인되지 않은 녹음은 불완전으로 표시하고 완료 자료로 취급하지 않습니다.
+            마지막 구간의 끝은 재시작 때 기록했습니다. 녹음은 디스크에 닿은 데까지만 저장됐고, 노트에 그렇게 표시합니다.
           </InlineAlert>
         )}
       </Card>
@@ -196,7 +206,7 @@ function SessionDetailView({ detail, onChanged }: { detail: SessionDetail; onCha
         ) : (
           <div className="event-records">
             {detail.events.map((event) => (
-              <EventCard key={event.eid} event={event} onChanged={onChanged} />
+              <EventCard key={event.eid} event={event} notePathname={detail.has_note ? notePath(detail.sid) : null} onChanged={onChanged} />
             ))}
           </div>
         )}
@@ -226,7 +236,7 @@ function SessionDetailView({ detail, onChanged }: { detail: SessionDetail; onCha
           <strong>
             {formatDate(detail.started_utc)} {formatTime(detail.started_utc, false)}
           </strong>{' '}
-          세션의 기록, 이벤트 {detail.event_count}건의 녹음(WAV)·전사·노트를 삭제하고 대기 중인 복구 작업을 취소합니다. 다른 세션은 그대로 둡니다.
+          세션의 기록(이벤트 {detail.event_count}건)과 이 세션의 녹음(WAV)·전사·노트를 삭제하고 대기 중인 처리 작업을 취소합니다. 다른 세션은 그대로 둡니다.
         </p>
         <DeleteCaveat />
         {del.error && (

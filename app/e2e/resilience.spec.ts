@@ -3,6 +3,7 @@
  *  1. A release build exposes no simulation path at all (T-36).
  *  2. A backend that dies mid-session is reported as an error, restarted, and comes back
  *     with the session marked interrupted and every device off — never auto-resumed (T-06, T-35).
+ *     The part of the session's recording written before it died is kept and marked as cut short (DEC-048).
  */
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
@@ -10,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { SessionListItem, Snapshot } from '../src/shared/contract';
+import type { NoteDetail, SessionListItem, Snapshot } from '../src/shared/contract';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -71,7 +72,8 @@ async function launch(env: Record<string, string>): Promise<{ app: ElectronAppli
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'refocus-e2e-'));
   const base = { ...process.env } as Record<string, string>;
   delete base.REFOCUS_BUILD;
-  const app = await electron.launch({ args: ['.'], cwd: APP_DIR, env: { ...base, REFOCUS_USER_DATA: userData, ...env } });
+  // REFOCUS_LCD=off: an automated run never opens the expression LCD's serial port (DEC-046).
+  const app = await electron.launch({ args: ['.'], cwd: APP_DIR, env: { ...base, REFOCUS_USER_DATA: userData, REFOCUS_LCD: 'off', ...env } });
   const page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
   await waitFor('backend', () => state(page), (s) => s !== null, 60_000);
@@ -151,13 +153,23 @@ test('backend loss is shown as an error and recovered without resuming capture',
     expect(back.devices.camera.state).toBe('off'); // no automatic resume
     expect(back.devices.mic.state).toBe('off');
     expect(back.errors.map((e) => e.code)).toContain('crash_recovered');
-    const alive = await page.evaluate(() => (window as unknown as { __alive: boolean[] }).__alive);
+    // The restarted backend answers requests a moment before its event stream is back, so
+    // "alive again" is waited for, not read once.
+    const alive = await waitFor(
+      'backend alive event',
+      () => page.evaluate(() => (window as unknown as { __alive: boolean[] }).__alive),
+      (seen) => seen.length > 1 && seen[seen.length - 1] === true,
+      15_000,
+    );
     expect(alive[0]).toBe(false);
-    expect(alive[alive.length - 1]).toBe(true);
     const sessions = (await page.evaluate(() => window.refocus.invoke('history.list'))) as SessionListItem[];
     const lost = sessions.find((s) => s.sid === sid)!;
     expect(lost.status).toBe('interrupted');
     expect(lost.active_ms).toBeGreaterThan(3_000);
+    // What had been recorded when the backend died is kept, sealed and marked as cut short (DEC-048, FR-35).
+    const note = (await page.evaluate((id) => window.refocus.invoke('notes.get', { sid: id }), sid)) as NoteDetail;
+    expect(note.clip?.partial).toBe(true);
+    expect(note.clip?.duration_ms ?? 0).toBeGreaterThan(1_000);
     const trayBack = await app.evaluate(() => (globalThis as unknown as { __refocusTray: { model: { state: string } } }).__refocusTray.model);
     expect(trayBack.state).toBe('idle');
   } finally {

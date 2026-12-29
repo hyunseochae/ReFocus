@@ -16,11 +16,11 @@ import {
   STAGE_LABEL,
   stageStatusCopy,
 } from '../lib/copy';
-import { useAction, useApi, useAsync, useNow, useStoreState } from '../lib/hooks';
+import { useAction, useApi, useNow, useStoreState } from '../lib/hooks';
 import { isActiveJob, jobHeadline } from '../lib/jobs';
 import { navigate } from '../lib/router';
 import { deriveStatus } from '../lib/status';
-import { formatClock, formatDateTime, formatTime, interpolateActiveMs, interpolateElapsedMs } from '../lib/time';
+import { formatClock, formatDateTime, formatDuration, formatTime, interpolateActiveMs, interpolateElapsedMs } from '../lib/time';
 
 const STAGES: AlertStage[] = ['mobile_1', 'mobile_2', 'pc'];
 
@@ -49,7 +49,6 @@ function NoticeBanner({ snapshot }: { snapshot: Snapshot }) {
 function StartView({ snapshot }: { snapshot: Snapshot }) {
   const api = useApi();
   const start = useAction();
-  const settings = useAsync(() => api.call('settings.get'), []);
   const [recording, setRecording] = useState<RecordingPermission>('unknown');
   const [wantSummary, setWantSummary] = useState(false);
 
@@ -57,7 +56,6 @@ function StartView({ snapshot }: { snapshot: Snapshot }) {
   const canSummarize = recording === 'permitted' && setup.openai_configured;
   const externalSummary = canSummarize && wantSummary;
   const mobile = mobileCheckCopy(setup.mobile_check);
-  const bufferMin = settings.data?.buffer_min ?? null;
   const calibrating = snapshot.phase === 'CALIBRATING';
 
   async function onStart() {
@@ -103,7 +101,7 @@ function StartView({ snapshot }: { snapshot: Snapshot }) {
                 {
                   value: 'permitted',
                   label: '허가받았어요',
-                  hint: `마이크를 열어 최근 ${bufferMin ?? '설정한'}분만 RAM에 두고, 졸음 징후가 확정된 구간만 보존합니다.`,
+                  hint: '마이크를 열어 세션 전체를 이 PC에 녹음합니다. 종료하면 강의 전체를 전사해 노트 하나로 만들고, 졸았던 구간을 그 위에 표시합니다.',
                 },
                 { value: 'denied', label: '허가되지 않았어요', hint: '감지 전용 — 마이크를 열지 않고 복구 노트도 만들지 않습니다.' },
                 { value: 'unknown', label: '아직 확인하지 못했어요', hint: '감지 전용 — 확인되기 전까지 마이크는 닫힌 상태입니다.' },
@@ -212,7 +210,7 @@ function StartView({ snapshot }: { snapshot: Snapshot }) {
               </li>
               <li>
                 <Icon name="mic" size={18} />
-                <span>{recording === 'permitted' ? '전체 강의를 저장하지 않고 최근 구간만 RAM에서 순환시킵니다.' : '이 세션에서는 마이크를 열지 않습니다.'}</span>
+                <span>{recording === 'permitted' ? '세션 전체를 이 PC에 녹음하고, 종료하면 강의 전체로 노트 하나를 만듭니다. 원음은 밖으로 나가지 않습니다.' : '이 세션에서는 마이크를 열지 않습니다.'}</span>
               </li>
               <li>
                 <Icon name="bell" size={18} />
@@ -420,7 +418,7 @@ function SessionView({ snapshot, backendAlive, receivedAt }: { snapshot: Snapsho
                     {!backendAlive
                       ? '상태를 확인할 수 없습니다'
                       : snapshot.devices.mic.state === 'on'
-                        ? `최근 ${session.buffer_min}분만 RAM에 보관합니다`
+                        ? `세션 전체를 녹음하는 중${session.recorded_ms !== null ? ` · ${formatDuration(session.recorded_ms)}` : ''}`
                         : mic.detail}
                   </span>
                 </div>
@@ -462,7 +460,11 @@ function SessionView({ snapshot, backendAlive, receivedAt }: { snapshot: Snapsho
               {session.event_count}회
             </Row>
             <Row label="녹음">{rec.label}</Row>
-            {session.recording === 'permitted' && <Row label="음성 버퍼">최근 {session.buffer_min}분</Row>}
+            {session.recording === 'permitted' && (
+              <Row label="녹음된 길이" hint="종료하면 전체를 한 번에 전사합니다">
+                {session.recorded_ms !== null ? formatDuration(session.recorded_ms) : <span className="empty-value">녹음 중 아님</span>}
+              </Row>
+            )}
           </Card>
         </div>
       </div>
