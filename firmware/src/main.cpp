@@ -2,16 +2,18 @@
 //
 // The PC sends single bytes over USB serial (115200 baud, though USB ignores the rate):
 //   '0'  normal  — calm sky-blue eyes that blink by themselves every few seconds
-//   'A'..'P'  normal, following the user, each eye by itself (DEC-049). The byte is
+//   'A'..'K'  normal, following the user, each eye by itself (DEC-049). The byte is
 //        'A' + 4 * left + right, where left / right are the eyes as drawn on the screen and
-//        each is a step: 0 shut, 1 narrowed, 2 as usual, 3 wide. No blinking of their own.
+//        each is a step: 0 shut, 1 narrowed, 2 as usual. No blinking of their own.
+//        Step 3 was "wide" until DEC-052 took it out. A host from before then may still
+//        send it (up to 'P'); that eye is drawn as usual.
 //   'o'  the same as both eyes "as usual"   (what protocol 3 hosts send, DEC-047)
 //   'c'  the same as both eyes shut
 //   '1'  alert   — red angry eyes, shaking, with a flashing frame
 //   'n'  upright — the picture reads correctly with the USB connector on the left
 //   'f'  flipped — turned 180 degrees, for a board mounted with the connector on the right
 //   'q'..'u'  which eyes to draw (DEC-050): q round, r pupil, s pixel, t cat, u ring.
-//        Every design shows both faces and follows the four steps of each eye.
+//        Every design shows both faces and follows the three steps of each eye.
 //   '?'  who are you — answers one line:
 //          REFOCUS-LCD 5 state=<0|1> lids=<a|LR> flip=<0|1> design=<0..4> up=<ms since boot>
 //        (lids: a = blinking by itself; LR = following the host, two digits, the step of
@@ -63,8 +65,9 @@ static const int8_t PIN_LCD_RST = 39;
 
 // ---- protocol -----------------------------------------------------------------------------
 // 2: orientation ('n' / 'f') and flip= in the answer. 3: followed lids ('o' / 'c') and lids=.
-// 4: each eye by itself in four steps ('A'..'P'); lids= reports the two steps.
+// 4: each eye by itself ('A'..'P', two bits an eye); lids= reports the two steps.
 // 5: eye designs ('q'..'u') and design= in the answer.
+// Taking out the wide step (DEC-052) made no new number: a host has nothing new to know.
 static const char ID_LINE[] = "REFOCUS-LCD 5";
 static const char PREFS_SPACE[] = "refocus";
 static const char PREFS_FLIP[] = "flip";
@@ -115,9 +118,8 @@ static const uint32_t FRAME_MS = 33;
 static const uint32_t BLINK_MS = 190;
 static const uint32_t MIN_CLOSED_MS = 120;  // a followed blink is shown at least this long
 static const uint32_t LID_OPEN_MS = 100;    // followed lids open over this long; they shut at once
-// How open an eye is drawn at each step, as a share of its usual height: shut, narrowed, as usual, wide.
-static const float STEP_OPEN[4] = {0.0f, 0.55f, 1.0f, 1.28f};
-static const float WIDE_GROW = 0.3f;  // a wide eye also grows sideways by this share of its extra height
+// How open an eye is drawn at each step, as a share of its usual height: shut, narrowed, as usual.
+static const float STEP_OPEN[3] = {0.0f, 0.55f, 1.0f};
 static const uint32_t SHAKE_ON_MS = 700;   // shake in bursts, not continuously
 static const uint32_t SHAKE_PERIOD_MS = 1100;
 static const uint32_t FLASH_MS = 350;
@@ -127,11 +129,13 @@ static const int16_t FRAME_THICKNESS = 6;
 static const int16_t CORNER_RADIUS = LCD_CORNER_RADIUS;
 
 enum FaceState : uint8_t { FACE_NORMAL = 0, FACE_ALERT = 1 };
-enum EyeStep : uint8_t { STEP_SHUT = 0, STEP_NARROW = 1, STEP_USUAL = 2, STEP_WIDE = 3 };
+enum EyeStep : uint8_t { STEP_SHUT = 0, STEP_NARROW = 1, STEP_USUAL = 2 };
+// The host's byte has two bits for each eye. 3 was "wide" until DEC-052: drawn as usual.
+static uint8_t eyeStep(uint8_t bits) { return bits > STEP_USUAL ? (uint8_t)STEP_USUAL : bits; }
 // One eye of the normal face while the host moves it.
 struct Lid {
   uint8_t step;       // what the host last asked for
-  float now;          // as drawn: 0 shut .. 1 as usual .. above 1 wide
+  float now;          // as drawn: 0 shut .. 1 as usual
   bool holdShut;      // it shut and its minimum showing time is not over
   uint32_t shutAtMs;
 };
@@ -231,7 +235,7 @@ static void pollHost(uint32_t now) {
       lastHostMs = now;
       setFace(FACE_NORMAL, now);
       const uint8_t code = (uint8_t)(c - 'A');
-      setEyes(true, code >> 2, code & 3, now);
+      setEyes(true, eyeStep(code >> 2), eyeStep(code & 3), now);
     } else if (c == 'o') {
       lastHostMs = now;
       setFace(FACE_NORMAL, now);
@@ -346,14 +350,12 @@ static bool animate(uint32_t now) {
 }
 
 // One eye of the current design. (cx, cy) is its centre with the gaze already in it.
-// open: 0 shut .. 1 as usual .. above 1 wide. side: -1 the left eye on the screen, +1 the
-// right one. (gx, gy) is the gaze once more, for the parts that look around inside the eye.
+// open: 0 shut .. 1 as usual. side: -1 the left eye on the screen, +1 the right one.
+// (gx, gy) is the gaze once more, for the parts that look around inside the eye.
 static void drawEye(int16_t cx, int16_t cy, float open, bool alert, int8_t side, int16_t gx, int16_t gy) {
   const Look &look = LOOKS[design];
   const uint16_t color = alert ? COLOR_ALERT : look.color;
-  int16_t hw = look.halfW;
-  // A wide eye also grows a little sideways, so it reads as bigger and not only taller.
-  if (open > 1.0f) hw += (int16_t)lroundf((open - 1.0f) * (float)look.halfW * WIDE_GROW);
+  const int16_t hw = look.halfW;
   const int16_t hh = (int16_t)lroundf((float)look.halfH * open);  // half the height as drawn
   const int16_t bar = look.shutH;
 
@@ -361,8 +363,7 @@ static void drawEye(int16_t cx, int16_t cy, float open, bool alert, int8_t side,
     // Whole blocks only, so the lid moves in steps.
     int16_t rows = (int16_t)lroundf((float)PIXEL_ROWS * open);
     if (rows < 1) rows = 1;
-    const int16_t cols = PIXEL_COLS + (open > 1.1f ? 1 : 0);
-    const int16_t w = cols * PIXEL_BLOCK, h = rows * PIXEL_BLOCK;
+    const int16_t w = PIXEL_COLS * PIXEL_BLOCK, h = rows * PIXEL_BLOCK;
     const int16_t x0 = cx - w / 2, y0 = cy - h / 2;
     canvas->fillRect(x0, y0, w, h, color);
     if (rows >= 3) {  // the four corner blocks are left out
@@ -395,7 +396,7 @@ static void drawEye(int16_t cx, int16_t cy, float open, bool alert, int8_t side,
 
   if (design == DESIGN_PUPIL) {
     // The eyeball keeps its shape and the lids close over it from above and below.
-    const int16_t ball = hh > look.halfH ? hh : look.halfH;
+    const int16_t ball = look.halfH;
     canvas->fillEllipse(cx, cy, hw, ball, color);
     const int16_t px = cx + gx, py = cy + gy;
     if (alert) {
@@ -418,8 +419,8 @@ static void drawEye(int16_t cx, int16_t cy, float open, bool alert, int8_t side,
     const int16_t outer = cx + side * hw, inner = cx - side * hw;
     canvas->fillTriangle(outer + side * 14, cy - lift, outer - side * 16, cy - ty, outer - side * 16, cy + ty, color);
     canvas->fillTriangle(inner - side * 10, cy + lift / 2, inner + side * 16, cy - ty, inner + side * 16, cy + ty, color);
-    // The slit widens with the eye.
-    int16_t slitW = (int16_t)lroundf(8.0f + (open - 1.0f) * (open > 1.0f ? 14.0f : 7.0f));
+    // The slit narrows with the eye.
+    int16_t slitW = (int16_t)lroundf(8.0f + (open - 1.0f) * 7.0f);
     if (slitW < 3) slitW = 3;
     const int16_t slitH = hh - 5;
     if (slitH >= 4) canvas->fillEllipse(cx + gx, cy, slitW, slitH, COLOR_BG);

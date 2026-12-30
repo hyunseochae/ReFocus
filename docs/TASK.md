@@ -27,6 +27,25 @@
 같은 날 사용자의 선택("다시 띄우기 — 기존 이벤트별 자료 삭제")에 따라 배포 빌드를 사용자 프로필로 띄웠고, 스키마 1의 이벤트 클립 4개와 그 전사·노트가 지워졌다(세션 11·이벤트 37건의 기록은 유지).
 **남은 것은 사용자의 실물 확인이다**(`PROGRESS.md` "전체 녹음과 세션 노트"의 R-1~R-5). 변경은 `feature/whole-session-recording` 브랜치에 커밋돼 있고 `main`에는 없다.
 
+### TASK-006 · 졸음 확정 조건을 "잠든 모습 1분" 하나로 (2026-12-30 구현 — 사용자의 실물 확인과 E2E 실행이 남음)
+
+사용자가 2026-12-30에 실제 세션을 써 본 뒤 요청했다: "수면 디텍팅이 너무 예민해. 눈만 감지하면 안될듯 … 눈이 감겨있고 몸의 움직임이 거의 없고
+고개가 떨어지는 등 … 누가봐도 저 사람 잔다 하는 행동. 그런걸 다 디텍팅 해서 1분 이상일 경우 알림을 보내야 할듯. 지금 너무 많이 울려." 결정은 DEC-054.
+
+| 항목 | 내용 |
+| --- | --- |
+| 바뀌는 것 | 확정 경로 셋(눈 감김 2.0초 / 10초 안의 감김 3회 + 고개 떨굼 / 고개 숙임 30초)을 하나로: 눈을 뜬 것이 보이지 않고 입력과 고개 돌림이 없는 "잠든 모습"이 관찰된 시간 60초. 민감도는 닫힘 경계만 바꾼다. 졸았던 구간의 시작은 그 1분의 첫 프레임 |
+| 그대로인 것 | 닫힘 경계, 닫힘으로 세는 조건(입력·고개 숙임 보류), 고개 기준, 의심 0.8초, 미인식·자리 비움, 확정 뒤의 경고 단계와 쿨다운, 결측을 졸음으로 채우지 않는 것 |
+| 변경 경로 | `backend/refocus/detection.py`·`config.py`·`orchestrator.py`·`check/probe.py`·`devtools.py`(주석) / `app/src/shared/contract.ts`(`CheckFrame`) → `app/src/check/`(문구·막대)·`mock/backend.ts`·`components/DevPanel.tsx`·`screens/Settings.tsx` / 시험(`backend/tests/` 여덟 파일, `app/src/check/check.test.tsx`, `app/e2e/reference.spec.ts`·`check.spec.ts`, `playwright.config.ts`) / 문서(`SPEC.md` 0.2절, README, `different.md` C-16) |
+| 완료 조건 | Pytest·Vitest·타입 검사 통과. **실제 얼굴로 1분 규칙이 맞게 도는지는 사용자 몫**(`TEST_PLAN.md` S-1~S-6) |
+| 제외 | 몸 전체의 움직임(얼굴 위치·크기 변화) 측정, 1분 미만 졸음의 알림 없는 표시, 졸다 깨다 반복을 잡는 비율 규칙, 엎드려 얼굴이 사라진 경우, 설치 파일 다시 만들기 |
+| 판정에 미치는 영향 | FR-11·FR-12·FR-14의 완료 기준이 0.2절 기준으로 바뀐다(T-11·T-12). **출시 보류**는 그대로다 |
+
+결과: Pytest 326(같은 날 DEC-055 뒤 329) · Vitest 124 · 타입 오류 0. E2E는 두 건을 고쳤고, 사용자가 돌려 달라고 한 뒤 **5건 모두 통과**했다(첫 실행은 시험의 순서 문제로 1건 실패). 세 가지가 모두 있어야 한다는 뜻이 아니라 위처럼 읽은 것은 되묻지 않고 정한 해석이다.
+사용자가 v0.2.0 사전 릴리스를 요청해 `feature/whole-session-recording`에 커밋했다. 남은 확인은 `PROGRESS.md` "졸음 확정 조건 변경".
+
+같은 날 더한 것 — **가장 큰 얼굴만 판정(DEC-055):** 새 규칙으로 돌려 본 사용자가 "아예 나를 디텍팅 못하는데"라고 했다. 실제 카메라를 재 보니 두 번째 얼굴 때문에 프레임의 86%가 무효(FR-13 "다중 얼굴 = 무효")였고, 사용자가 "가장 큰 얼굴만 판정하게 바꿔줘"라고 했다. `backend/refocus/devices.py`(`largest_face`)와 `backend/tests/test_features.py`를 고쳤다(Pytest 329). FR-13의 그 문장은 `SPEC.md` 0장의 새 행이 대신한다.
+
 ### 그 밖
 
 `TASK-000 P0 초기 구현`은 2026-12-09에 종료했다(결과는 `PROGRESS.md`).
@@ -59,6 +78,7 @@ FR 밖의 선택 하드웨어다. 구성과 계획서와 달라진 점은 DEC-04
 | 같은 날 더한 것 (2) | 눈 깜빡임 따라 하기(DEC-047), 두 눈을 따로 네 단계로 따라 하기 — 윙크·크게 뜬 눈(DEC-049, 사용자가 "왼쪽 눈만 감거나 눈을 더 크게 뜨는 것도 보이게 할 수 없느냐"고 물음). DEC-049는 `backend/refocus/devices.py`·`detection.py`·`config.py`·`lcd.py`·`orchestrator.py`, `firmware/src/main.cpp`(프로토콜 4), `backend/scripts/check_lcd.py`·`diagnose_eyes.py`, 시험(`test_detection.py`·`test_features.py`·`test_lcd.py`)을 고쳤다. 졸음 판정 규칙은 바꾸지 않았다. 사용자가 실제 세션에서 화면을 보고 "잘 따라 해"라고 알렸다(L-9). 단계의 경계는 측정 없이 정한 값 그대로다 |
 | 같은 날 더한 것 (3) | 눈 디자인 다섯 가지와 그것을 고르는 설정(DEC-050, 사용자가 "눈 디자인 좀 여러개 만들어서 설정할 수 있게 해줘"라고 요청). 펌웨어(`firmware/src/main.cpp`, 프로토콜 5 — 디자인별 그리기, `'q'`~`'u'`, flash에 기억), `backend/refocus/config.py`(`LCD_DESIGNS`)·`lcd.py`(`design_byte`, `set_design`)·`orchestrator.py`(설정 `lcd_design`), 계약 `Settings.lcd_design`·`app/electron/routes.ts`·`app/src/components/EyeDesignPicker.tsx`, `backend/scripts/check_lcd.py`(`--design=`, `--designs`), 시험(`test_lcd.py`, `screens.test.tsx`). 졸음 판정과 눈 따라 하기의 규칙은 바꾸지 않았다. 결과는 `PROGRESS.md` "표정 LCD" |
 | 같은 날 더한 것 (4) | 펫 화면(DEC-051, 사용자가 "앱에 팻 목록을 만들어서 거기서 눈이랑 화면 방향 조절할 수 있게" 해 달라고 요청). 주 메뉴의 `펫`(`#/pet`)과 `app/src/screens/Pet.tsx`, `Sidebar.tsx`·`router.ts`·`App.tsx`·`Icons.tsx`, 환경 설정에서 눈 디자인·방향 항목을 빼고 `펫 열기`만 남김(`Settings.tsx`), 시험(`screens.test.tsx`, `app/e2e/pet.spec.ts`). 설정·명령·보드로 가는 바이트는 바꾸지 않았다. "팻 목록"을 주 메뉴의 항목으로 읽은 것은 되묻지 않고 정한 해석이다 |
+| 2026-12-30에 뺀 것 | 눈 따라 하기의 `크게` 단계(DEC-052, 사용자가 "눈 커지는건 빼자"라고 함). 눈마다 감음·가늘게·보통 세 단계가 됐다. `backend/refocus/detection.py`·`config.py`·`lcd.py`, `firmware/src/main.cpp`(프로토콜 번호 5 그대로), `backend/scripts/check_lcd.py`·`diagnose_eyes.py`, 시험(`test_detection.py`·`test_lcd.py`). 이 PC의 보드에는 2026-12-30에 릴리스에 없는 작업본(프로토콜 7, `크게` 제거 포함)을 기록했다. 바뀐 화면을 사람이 본 기록은 아직 없다 |
 | 제외 | 연결 상태를 앱 화면에 보여 주기, 세 번째 표정(의심 단계), 보드의 RGB LED·IMU·SD 카드, 거치(자석·케이스), macOS에서의 확인 |
 | 판정에 미치는 영향 | 없음. FR 판정과 **출시 보류**는 그대로다. Hardware 시험(T-05, 07, 08, 09, 15, 16, 17, 19)을 대신하지 않는다 |
 

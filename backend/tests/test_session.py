@@ -13,7 +13,7 @@ from refocus.alerts import ALERT_MESSAGE, PushResult
 from refocus.errors import ApiError
 from refocus.recording import file_sha256
 
-from conftest import EAR_CLOSED, counter_pcm
+from conftest import DOZE_MS, EAR_CLOSED, counter_pcm
 
 RATE = 16_000
 
@@ -21,7 +21,7 @@ RATE = 16_000
 def confirm(rig, pre_ms: int = 3_000) -> str:
     """Run awake for a while, then close the eyes until the event is confirmed."""
     rig.run(pre_ms)
-    rig.close_eyes(2_050)
+    rig.close_eyes(DOZE_MS)
     assert rig.phase == "ALERTING"
     return rig.orch.event.eid
 
@@ -114,7 +114,7 @@ def test_t03_resume_opens_a_new_interval_and_continues_the_same_recording(rig):
     # One file for the session. The minute's break is a gap at 5 s, not a minute of silence.
     assert clip["start_ms"] == 0 and json.loads(clip["gaps"]) == [{"at_ms": 5_000, "duration_ms": 60_000}]
     data = rig.wav_samples(clip)
-    assert data.size == clip["samples"] == (5_000 + 2_000 + 2_050 + 3_100) * 16
+    assert data.size == clip["samples"] == (5_000 + 2_000 + DOZE_MS + 3_100) * 16
     assert np.array_equal(data, counter_pcm(0, data.size))  # nothing lost or repeated across the pause
     assert len(list(rig.paths.clips.iterdir())) == 1
     intervals = rig.db.all("SELECT * FROM interval ORDER BY begin_ms")
@@ -185,7 +185,7 @@ def test_t14_one_sign_one_event_and_cooldown(rig):
     assert len(rig.events()) == 1
     rig.run(1_000)
     rig.run(60_000 - (rig.clock.now_ms() - closed_at) + 100)
-    rig.close_eyes(2_050)
+    rig.close_eyes(DOZE_MS)
     ids = [e["eid"] for e in rig.events()]
     assert len(ids) == 2 and len(set(ids)) == 2 and ids[0] == eid
 
@@ -208,8 +208,9 @@ def test_t14_wall_clock_adjustment_does_not_move_ranges(rig):
     confirm(rig, pre_ms=0)
     rig.run(3_100)
     ev = rig.events()[0]
-    # closure seen from 5.05 s -> confirmed 2.0 s later; open eyes from 7.10 s held for 3.0 s
-    assert ev["detected_ms"] == 7_050 and ev["closed_ms"] == 10_100
+    # closure seen from 5.05 s -> confirmed a minute later; open eyes from then on, held for 3.0 s
+    assert ev["onset_ms"] == 5_050 and ev["detected_ms"] == 5_000 + DOZE_MS
+    assert ev["closed_ms"] == ev["detected_ms"] + 3_050
 
 
 # ----------------------------------------------------------------------------- staged alerts
@@ -323,10 +324,12 @@ def test_looking_down_and_typing_are_shown_as_held_judgement_not_drowsiness(rig)
     assert rig.orch.snapshot()["detection"]["hold"] is None
 
 
-def test_head_down_for_30s_opens_an_event_and_false_alarm_mutes_it(rig):
+def test_head_down_for_a_minute_opens_an_event_and_false_alarm_mutes_it(rig):
     rig.start()
     rig.run(3_000, idle=60_000)
-    rig.run(31_000, ear=0.018, pitch=16.8, step=100)
+    rig.run(59_000, ear=0.018, pitch=16.8, step=100)
+    assert rig.phase == "MONITORING" and rig.events() == []  # 30 s used to be enough (DEC-054)
+    rig.run(2_000, ear=0.018, pitch=16.8, step=100)
     assert rig.phase == "ALERTING" and rig.orch.event.reason == "head_down"
     eid = rig.orch.event.eid
     rig.run(10_200, ear=0.018, pitch=16.8, step=100)  # still head down: the alert escalates
@@ -349,7 +352,7 @@ def test_input_time_is_ignored_for_simulated_inputs(rig):
     rig.idle_ms = 100
     rig.start()
     rig.run(3_000)
-    rig.close_eyes(2_050)
+    rig.close_eyes(DOZE_MS)
     assert rig.phase == "ALERTING"
 
 
@@ -363,7 +366,7 @@ def test_t20_false_alarm_keeps_the_recording_and_is_not_a_dozed_range(rig):
     sid = rig.orch.session.sid
     rig.stop()
     assert views.note_detail(rig.db, sid)["dozed"] == []
-    assert rig.clip(sid)["samples"] == (3_000 + 2_050 + 1_000 + 1_000) * 16  # the lecture itself is all there
+    assert rig.clip(sid)["samples"] == (3_000 + DOZE_MS + 1_000 + 1_000) * 16  # the lecture itself is all there
 
 
 def test_t20_ack_is_idempotent_and_scoped_to_the_session(rig):
@@ -419,7 +422,7 @@ def test_t20_stable_eyes_beat_timeout_when_both_fall_on_the_same_frame(rig):
 def test_t21_no_response_for_60s(rig):
     rig.start()
     rig.run(600_000, step=200)  # 10 minutes of lecture audio
-    rig.close_eyes(2_050)
+    rig.close_eyes(DOZE_MS)
     eid = rig.orch.event.eid
     detected = rig.orch.event.detected_ms
     rig.close_eyes(detected + 59_950 - rig.clock.now_ms())
@@ -455,9 +458,9 @@ def test_t21_no_response_for_60s(rig):
 # ----------------------------------------------------------------------------- clips
 def test_t24_the_whole_session_is_sealed_sample_exact_when_it_stops(rig):
     rig.start()  # 10:00:00
-    rig.run(20 * 60_000 - 2_200, step=200)
+    rig.run(19 * 60_000 - 200, step=200)
     rig.run(150)
-    rig.close_eyes(2_050)  # closure seen from 10:19:58 -> confirmed at 10:20:00
+    rig.close_eyes(DOZE_MS)  # closure seen from 10:19:00 -> confirmed a minute later, at 10:20:00
     eid = rig.orch.event.eid
     rig.close_eyes(35_000)
     rig.orch.ack(eid, "awake", "cmd")  # 10:20:35
@@ -475,9 +478,9 @@ def test_t24_the_whole_session_is_sealed_sample_exact_when_it_stops(rig):
     assert file_sha256(rig.paths.clips / clip["path"]) == clip["sha256"]
     assert [p.name for p in rig.paths.clips.iterdir()] == [clip["path"]]  # the .part is gone
     assert len(rig.jobs()) == 1
-    # The dozed range sits where it happened: 10:19:58 ~ 10:20:35.
+    # The dozed range sits where it happened: 10:19:00 ~ 10:20:35.
     (r,) = views.note_detail(rig.db, sid)["dozed"]
-    assert (r["t0"], r["t1"]) == (20 * 60_000 - 2_000, 20 * 60_000 + 35_000)
+    assert (r["t0"], r["t1"]) == (19 * 60_000, 20 * 60_000 + 35_000)
 
 
 def test_t23_two_dozes_are_two_marks_on_the_one_recording(rig):
@@ -485,7 +488,7 @@ def test_t23_two_dozes_are_two_marks_on_the_one_recording(rig):
     first = confirm(rig)
     rig.orch.ack(first, "awake", "c1")
     rig.run(61_000, step=200)
-    rig.close_eyes(2_050)
+    rig.close_eyes(DOZE_MS)
     second = rig.orch.event.eid
     rig.orch.ack(second, "awake", "c2")
     rig.run(600)
@@ -589,8 +592,9 @@ def test_mic_loss_during_an_event_is_a_gap_and_detection_continues(rig):
     rig.stop()
     clip = rig.clip(sid)
     gaps = json.loads(clip["gaps"])
-    assert len(gaps) == 1 and gaps[0]["duration_ms"] == 4_000 and gaps[0]["at_ms"] == 15_050
-    assert clip["samples"] == (15_050 + 2_000 + 600) * 16  # no silence was inserted
+    lost_at = 10_000 + DOZE_MS + 3_000
+    assert len(gaps) == 1 and gaps[0]["duration_ms"] == 4_000 and gaps[0]["at_ms"] == lost_at
+    assert clip["samples"] == (lost_at + 2_000 + 600) * 16  # no silence was inserted
 
 
 def test_camera_loss_is_a_device_error_not_drowsiness(rig):

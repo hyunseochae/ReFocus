@@ -117,6 +117,7 @@ class SimCamera:
             return 0.006, 17.0  # head down, lids hidden from the camera (measured: EAR ~0.018)
         if self.scenario == "nod_pattern":
             # Nodding off: eyes close with the head up, the head sinks, then jerks back.
+            # Since DEC-054 this is never confirmed: the eyes are seen open in every cycle.
             phase = t % 1.8
             if phase < 0.9:
                 return SIM_EAR_CLOSED, 2.0

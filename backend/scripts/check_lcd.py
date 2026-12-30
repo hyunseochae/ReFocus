@@ -16,8 +16,9 @@ either, the orientation it has is left alone. The app sends its own setting
 (Settings > 표정 LCD) every time it connects, so that is what lasts.
 
 --eyes shows, instead of the alert face, each way the two eyes can be drawn on their own
-(DEC-049): as usual, both shut, the left eye shut, the right eye shut, wide, narrowed, one
-eye wide. "Left" is the left of the screen as you look at it. No camera is used.
+(DEC-049): as usual, both shut, the left eye shut, the right eye shut, narrowed, one eye
+narrowed. "Left" is the left of the screen as you look at it. No camera is used. (There is
+no wide eye any more: DEC-052.)
 
 --design=NAME draws the eyes in one of the designs (DEC-050): round, pupil, pixel, cat, ring.
 The board remembers it, like the orientation; without it the design the board has is left
@@ -34,7 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from refocus import config  # noqa: E402
-from refocus.detection import EYE_NARROW, EYE_SHUT, EYE_USUAL, EYE_WIDE  # noqa: E402
+from refocus.detection import EYE_NARROW, EYE_SHUT, EYE_USUAL  # noqa: E402
 from refocus.lcd import DESIGN_SINCE_VERSION, EYES_SINCE_VERSION, HELLO, LcdLink, find_ports, open_port  # noqa: E402
 
 EYE_SHOW = [
@@ -42,10 +43,8 @@ EYE_SHOW = [
     ("both shut", (EYE_SHUT, EYE_SHUT)),
     ("left eye shut (a wink)", (EYE_SHUT, EYE_USUAL)),
     ("right eye shut (a wink)", (EYE_USUAL, EYE_SHUT)),
-    ("both wide", (EYE_WIDE, EYE_WIDE)),
     ("both narrowed", (EYE_NARROW, EYE_NARROW)),
-    ("left wide, right as usual", (EYE_WIDE, EYE_USUAL)),
-    ("left narrowed, right wide", (EYE_NARROW, EYE_WIDE)),
+    ("left narrowed, right as usual", (EYE_NARROW, EYE_USUAL)),
 ]
 
 

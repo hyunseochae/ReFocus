@@ -1077,29 +1077,24 @@ class Orchestrator:
             self._face, self._level, self._hold = out.face, out.level, out.hold
             self._mark_dirty()
         if out.confirmed and self.event is None and self.phase == "MONITORING":
-            self._open_event(out.confirmed, now)
+            self._open_event(out.confirmed, now, out.onset_ms)
             return
         if self.event is not None:
             self._event_step(now, awake=out.awake_estimated, evidence=out.drowsy_evidence)
 
-    def _open_event(self, reason: str, now: int) -> None:
+    def _open_event(self, reason: str, now: int, onset: int | None = None) -> None:
         s = self.session
         assert s is not None and self.detector is not None
         eid = uuid.uuid4().hex
-        # The sign was already going on for as long as its rule takes to confirm it: that
-        # stretch belongs to the dozed range marked in the note (DEC-048).
-        lead = {
-            "eye_closure": config.CONFIRM_MS,
-            "nod_pattern": config.NOD_WINDOW_MS,
-            "head_down": config.HEAD_DOWN_CONFIRM_MS.get(
-                self.detector.sensitivity, config.HEAD_DOWN_CONFIRM_MS["standard"]
-            ),
-        }.get(reason, 0)
+        # The signs had been going on for a minute or more when they were confirmed: that
+        # stretch belongs to the dozed range marked in the note (DEC-048). The detector says
+        # when it began (DEC-054); without that, the time the rule takes is assumed.
+        began = onset if onset is not None else now - config.SLEEP_CONFIRM_MS
         # One transaction creates the open event with its monotonic time (FR-14).
         with self.db.tx():
             self.db.execute(
                 "INSERT INTO event(eid, sid, detected_ms, reason, onset_ms) VALUES (?, ?, ?, ?, ?)",
-                (eid, s.sid, s.rel(now), reason, max(0, s.rel(now) - lead)),
+                (eid, s.sid, s.rel(now), reason, max(0, min(s.rel(now), s.rel(began)))),
             )
         self.event = OpenEvent(eid, now, reason, AlertPlan(eid, now))
         self.lcd.set_alert(True)
@@ -1331,6 +1326,9 @@ class Orchestrator:
                             # Preservation stops, detection continues; what is recorded is kept (FR-33).
                             self._close_mic("storage_blocked")
                             self._set_error("storage_blocked", block)
+                            # The snapshot reads a view of the storage that is up to 10 s old
+                            # and would take the error back until it is refreshed.
+                            self.storage.view(now, force=True)
             self.jobs.tick(now)
             if now - self._last_maint_ms >= 10_000:
                 self._last_maint_ms = now

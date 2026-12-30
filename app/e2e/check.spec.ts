@@ -145,12 +145,15 @@ test('detection check: separate window, dry run records nothing, a session takes
   await expect(judgement).toHaveText('아래를 보는 중', { timeout: 10_000 });
   await shot(check, 'check-02-looking-down');
 
-  // Eyes closed for 2 s: confirmed in the window — and nowhere else.
+  // Eyes closed: suspected after a moment, confirmed after a minute (DEC-054) — in the window, and nowhere else.
   await scenario('awake');
   await expect(judgement).toHaveText('정상 · 눈 뜸', { timeout: 10_000 });
   await scenario('eyes_closed');
   const entries = check.locator('.check-log__item');
-  await expect(entries).toHaveCount(1, { timeout: 10_000 });
+  await expect(judgement).toHaveText('졸음 의심', { timeout: 10_000 });
+  await check.waitForTimeout(4_000);
+  await expect(entries).toHaveCount(0); // two seconds of it used to be enough
+  await expect(entries).toHaveCount(1, { timeout: 75_000 });
   await expect(entries.first()).toContainText('눈 감김 지속');
   await expect(entries.first()).toContainText('시험 · 알림 없음');
   await shot(check, 'check-03-confirmed');

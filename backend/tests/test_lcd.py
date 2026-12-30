@@ -15,6 +15,8 @@ from refocus.errors import ApiError
 from refocus.lcd import LcdLink, NullLcd
 from refocus.orchestrator import Orchestrator
 
+from conftest import DOZE_MS
+
 ID = b"REFOCUS-LCD 3 state=0 lids=a flip=0 up=1234\r\n"  # firmware from before each eye had its own step
 ID_V4 = b"REFOCUS-LCD 4 state=0 lids=a flip=0 up=1234\r\n"  # firmware from before there were several designs
 ID_V5 = b"REFOCUS-LCD 5 state=0 lids=a flip=0 design=0 up=1234\r\n"
@@ -291,8 +293,8 @@ def test_without_pyserial_the_backend_runs_and_the_log_says_why(monkeypatch, cap
 def test_every_message_is_a_single_byte():
     assert (lcd.NORMAL, lcd.ALERT, lcd.HELLO, lcd.UPRIGHT, lcd.FLIPPED) == (b"0", b"1", b"?", b"n", b"f")
     assert (lcd.LIDS_OPEN, lcd.LIDS_CLOSED) == (b"o", b"c")
-    eyes = [lcd.eyes_byte(left, right) for left in range(4) for right in range(4)]
-    assert b"".join(eyes) == b"ABCDEFGHIJKLMNOP"  # sixteen faces, two bits for each eye, nothing else
+    eyes = [lcd.eyes_byte(left, right) for left in range(3) for right in range(3)]
+    assert b"".join(eyes) == b"ABCEFGIJK"  # nine faces, three steps for each eye, nothing else (DEC-052)
     assert not set(b"".join(eyes)) & set(b"01oc?nf")
     designs = b"".join(lcd.design_byte(name) for name in config.LCD_DESIGNS)
     assert designs == b"qrstu"  # one byte per design, in the order the firmware numbers them
@@ -362,16 +364,28 @@ def test_the_version_is_read_from_the_name_line():
 
 
 # ----------------------------------------------------------------------------- each eye by itself (DEC-049)
-SHUT, NARROW, USUAL, WIDE = 0, 1, 2, 3
+SHUT, NARROW, USUAL = 0, 1, 2
 
 
 def test_the_byte_for_the_eyes_names_the_left_eye_first():
-    assert lcd.eyes_byte(SHUT, SHUT) == b"A" and lcd.eyes_byte(USUAL, USUAL) == b"K" and lcd.eyes_byte(WIDE, WIDE) == b"P"
+    assert lcd.eyes_byte(SHUT, SHUT) == b"A" and lcd.eyes_byte(USUAL, USUAL) == b"K" and lcd.eyes_byte(NARROW, NARROW) == b"F"
     assert lcd.eyes_byte(SHUT, USUAL) == b"C"  # the left eye of the screen shut: the user's own left, as in a mirror
     assert lcd.eyes_byte(USUAL, SHUT) == b"I"
-    for bad in ((4, 0), (0, 4), (-1, 2)):
+    for bad in ((3, 0), (0, 3), (3, 3), (4, 0), (-1, 2)):  # 3 was "wide" until DEC-052: there is no byte for it now
         with pytest.raises(ValueError):
             lcd.eyes_byte(*bad)
+
+
+def test_the_byte_still_has_two_bits_for_each_eye_as_the_firmware_reads_it():
+    """Taking out the wide step did not move the others: firmware on a board (protocol 4, 5)
+    splits the byte into two bits per eye, and must go on reading the same steps."""
+    codes = set()
+    for left in (SHUT, NARROW, USUAL):
+        for right in (SHUT, NARROW, USUAL):
+            code = lcd.eyes_byte(left, right)[0] - ord("A")
+            assert (code >> 2, code & 3) == (left, right)
+            codes.add(code)
+    assert len(codes) == 9 and max(codes) == ord("K") - ord("A")
 
 
 def watch(link, eyes, lids="same") -> None:
@@ -385,13 +399,13 @@ def watch(link, eyes, lids="same") -> None:
 def test_the_face_follows_each_eye_one_byte_per_change(bench4):
     bench4.pass_after()
     assert bench4.port.faces == b"0"
-    for eyes in ((USUAL, USUAL), (USUAL, USUAL), (SHUT, SHUT), (USUAL, USUAL), (WIDE, WIDE), (WIDE, USUAL), (NARROW, NARROW)):
+    for eyes in ((USUAL, USUAL), (USUAL, USUAL), (SHUT, SHUT), (USUAL, USUAL), (NARROW, USUAL), (USUAL, NARROW), (NARROW, NARROW)):
         watch(bench4.link, eyes)
         bench4.pass_after(0.067)
-    assert bench4.port.faces == b"0KAKPOF"
+    assert bench4.port.faces == b"0KAKGJF"
     watch(bench4.link, None)  # face lost, session paused
     bench4.pass_after(0.067)
-    assert bench4.port.faces == b"0KAKPOF0"
+    assert bench4.port.faces == b"0KAKGJF0"
 
 
 def test_a_wink_is_shown_although_the_lids_were_not_judged(bench4):
@@ -411,28 +425,28 @@ def test_an_open_event_outranks_the_eyes_too(bench4):
     bench4.pass_after(0.05)
     bench4.link.set_alert(True)
     bench4.pass_after(0.05)
-    watch(bench4.link, (WIDE, WIDE))
+    watch(bench4.link, (NARROW, NARROW))
     bench4.pass_after(0.05)
     assert bench4.port.faces == b"0A1"
     bench4.link.set_alert(False)
     bench4.pass_after(0.05)
-    assert bench4.port.faces == b"0A1P"
+    assert bench4.port.faces == b"0A1F"
 
 
 def test_the_eyes_are_repeated_like_any_other_face(bench4):
     bench4.pass_after()
-    watch(bench4.link, (WIDE, USUAL))
+    watch(bench4.link, (NARROW, USUAL))
     bench4.pass_after(0.1)
     bench4.pass_after(config.LCD_KEEPALIVE_S)
-    assert bench4.port.faces == b"0OO"
+    assert bench4.port.faces == b"0GG"
 
 
 def test_firmware_that_draws_both_lids_only_gets_open_or_closed(bench):
     bench.pass_after()
-    for eyes, lids in (((WIDE, USUAL), False), ((SHUT, USUAL), None), ((SHUT, SHUT), True), ((NARROW, NARROW), False)):
+    for eyes, lids in (((NARROW, USUAL), False), ((SHUT, USUAL), None), ((SHUT, SHUT), True), ((NARROW, NARROW), False)):
         watch(bench.link, eyes, lids=lids)
         bench.pass_after(0.067)
-    # Wide and narrowed are "open" to it, and a wink is not shown at all: it blinks by itself meanwhile.
+    # Narrowed is "open" to it, and a wink is not shown at all: it blinks by itself meanwhile.
     assert bench.port.faces == b"0o0co"
 
 
@@ -442,15 +456,15 @@ def test_firmware_that_cannot_follow_lids_is_never_sent_the_eyes_either(old):
     b.plugged["COM3"] = old
     watch(b.link, (SHUT, USUAL), lids=None)
     b.pass_after()
-    watch(b.link, (WIDE, WIDE))
+    watch(b.link, (NARROW, NARROW))
     b.pass_after(0.1)
     assert b.link.connected and b.port.faces == b"0"
 
 
 def test_a_replugged_board_with_other_firmware_is_spoken_to_in_its_own_protocol(bench4):
-    watch(bench4.link, (WIDE, USUAL))
+    watch(bench4.link, (NARROW, USUAL))
     bench4.pass_after()
-    assert bench4.port.faces == b"O"
+    assert bench4.port.faces == b"G"
     first = bench4.port
     first.broken = True
     bench4.plugged["COM3"] = ID  # the same port now answers as protocol 3
@@ -658,7 +672,7 @@ def shown(rig) -> RecordingLcd:
 
 def confirm(rig) -> str:
     rig.run(3_000)
-    rig.close_eyes(2_050)
+    rig.close_eyes(DOZE_MS)
     assert rig.phase == "ALERTING"
     return rig.orch.event.eid
 
@@ -666,7 +680,7 @@ def confirm(rig) -> str:
 def test_the_alert_face_starts_at_confirmation_not_at_suspicion(rig, shown):
     rig.start()
     rig.run(3_000)
-    rig.close_eyes(1_900)  # suspected (0.8 s) but not yet confirmed (2.0 s)
+    rig.close_eyes(DOZE_MS - 150)  # suspected since 0.8 s and shut for almost a minute: not confirmed yet
     assert shown.calls == []
     rig.close_eyes(150)
     assert rig.phase == "ALERTING" and shown.calls == [True]
@@ -711,7 +725,7 @@ def test_the_face_calms_on_camera_loss_and_on_sleep(rig, shown):
     assert rig.phase == "DEVICE_ERROR" and shown.calls == [True, False]
     rig.orch.session_action(None, "resume")
     rig.run(config.COOLDOWN_MS + 5_000)
-    rig.close_eyes(2_050)
+    rig.close_eyes(DOZE_MS)
     assert rig.phase == "ALERTING"
     rig.orch.power_suspend()
     assert shown.calls == [True, False, True, False]
@@ -950,14 +964,26 @@ def test_a_wink_reaches_the_display_and_nothing_else(rig, shown):
     assert shown.eyes[-1] == (USUAL, USUAL)
 
 
-def test_one_eye_wide_reaches_the_display(rig, shown):
+def test_one_eye_narrowed_reaches_the_display(rig, shown):
     from refocus.detection import Frame
 
     rig.start()
     rig.run(3_000)  # the session learns how open these eyes usually are
     for _ in range(6):
-        see(rig, lambda t: Frame(t_ms=t, valid=True, ear=0.34, ear_left=0.38, ear_right=0.30, pitch_deg=0.0, yaw_deg=0.0))
-    assert shown.eyes[-1] == (WIDE, USUAL)
+        see(rig, lambda t: Frame(t_ms=t, valid=True, ear=0.24, ear_left=0.18, ear_right=0.30, pitch_deg=0.0, yaw_deg=0.0))
+    assert shown.eyes[-1] == (NARROW, USUAL)
+
+
+def test_eyes_opened_wide_do_not_make_the_displays_eyes_grow(rig, shown):
+    """DEC-052: the display is never told a step above "as usual"."""
+    from refocus.detection import Frame
+
+    rig.start()
+    rig.run(3_000)
+    for _ in range(20):  # a second of both eyes far wider open than this session has seen them
+        see(rig, lambda t: Frame(t_ms=t, valid=True, ear=0.45, ear_left=0.45, ear_right=0.45, pitch_deg=0.0, yaw_deg=0.0))
+    assert shown.eyes == [(USUAL, USUAL)]  # nothing changed on the display at all
+    assert rig.events() == [] and shown.calls == []
 
 
 @pytest.mark.parametrize("action", ["pause", "stop"])

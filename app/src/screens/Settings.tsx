@@ -230,12 +230,15 @@ export function Settings({ snapshot }: { snapshot: Snapshot }) {
                 onChange={(sensitivity) => void update({ sensitivity })}
                 disabled={save.pending}
                 options={[
-                  { value: 'low', label: '낮음', hint: '닫힘 경계 r < 0.30 · 고개 숙임 60초' },
-                  { value: 'standard', label: '표준', hint: '닫힘 경계 r < 0.35 · 고개 숙임 30초' },
-                  { value: 'high', label: '높음', hint: '닫힘 경계 r < 0.42 · 고개 숙임 15초' },
+                  { value: 'low', label: '낮음', hint: '닫힘 경계 r < 0.30' },
+                  { value: 'standard', label: '표준', hint: '닫힘 경계 r < 0.35' },
+                  { value: 'high', label: '높음', hint: '닫힘 경계 r < 0.42' },
                 ]}
               />
-              <p className="field__hint">r은 지금 눈의 개방 정도를 내 개안 기준으로 나눈 값입니다. 높음일수록 덜 감긴 눈도 닫힘으로 봅니다.</p>
+              <p className="field__hint">
+                r은 지금 눈의 개방 정도를 내 개안 기준으로 나눈 값입니다. 높음일수록 덜 감긴 눈도 닫힘으로 봅니다. 어느 단계든 알림은 잠든 모습(눈을 뜬 것이 보이지 않고, 입력과 고개
+                돌림이 없음)이 1분 이어졌을 때 한 번 나갑니다.
+              </p>
               <Row label="개인 보정" hint={calibration.device_name ?? undefined}>
                 {calibration.has_baseline ? formatDateTime(calibration.calibrated_utc) : <span className="empty-value">저장된 기준 없음</span>}
               </Row>

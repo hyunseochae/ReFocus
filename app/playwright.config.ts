@@ -4,7 +4,7 @@ import { defineConfig } from '@playwright/test';
 // Native tray clicks and "on top of another app" are verified separately on real hardware.
 export default defineConfig({
   testDir: './e2e',
-  timeout: 240_000,
+  timeout: 330_000, // the reference scenario waits a real minute for a confirmation (DEC-054)
   expect: { timeout: 15_000 },
   fullyParallel: false,
   workers: 1,

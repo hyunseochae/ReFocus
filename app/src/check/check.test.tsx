@@ -13,9 +13,8 @@ const LIMITS: CheckFrame['limits'] = {
   close_r: 0.35,
   open_r: 0.55,
   suspect_ms: 800,
-  confirm_ms: 2000,
+  confirm_ms: 60_000,
   head_low_deg: 8,
-  head_down_confirm_ms: 30_000,
   turned_yaw_deg: 40,
   input_active_ms: 3000,
 };
@@ -37,7 +36,7 @@ function frame(over: Partial<CheckFrame> = {}, top: Partial<CheckedFrame> = {}):
       face: 'ok',
       hold: null,
       closed_ms: 0,
-      head_down_ms: 0,
+      asleep_ms: 0,
       confirmations: 0,
       last_reason: null,
       pitch_down_deg: 1.5,
@@ -66,20 +65,23 @@ describe('what the check window says about a frame', () => {
     const counting = deriveCheckStatus(frame({ closed_ms: 400 }, { r: 0.06 }), null);
     expect(counting).toMatchObject({ tone: 'warning', label: '눈 감김 세는 중' });
     expect(counting.detail).toContain('0.4초');
-    const suspect = deriveCheckStatus(frame({ closed_ms: 1300, level: 'suspect' }, { r: 0.06 }), null);
+    expect(counting.detail).toContain('60초'); // what is confirmed is a minute of it, not two seconds (DEC-054)
+    const suspect = deriveCheckStatus(frame({ closed_ms: 1300, asleep_ms: 1300, level: 'suspect' }, { r: 0.06 }), null);
     expect(suspect).toMatchObject({ tone: 'warning', label: '졸음 의심' });
     expect(suspect.detail).toContain('1.3초');
-    expect(suspect.detail).toContain('2.0초');
+    expect(suspect.detail).toContain('60초');
+    expect(suspect.detail).not.toContain('2.0초');
   });
 
   it('shows held judgement — typing, looking down, turned — and never calls it drowsiness', () => {
     const closed = { r: 0.06 };
     const typing = deriveCheckStatus(frame({ hold: 'typing' }, closed), null);
-    const down = deriveCheckStatus(frame({ hold: 'looking_down', head_down_ms: 5000 }, closed), null);
+    const down = deriveCheckStatus(frame({ hold: 'looking_down', asleep_ms: 5000 }, closed), null);
     const turned = deriveCheckStatus(frame({ hold: 'turned' }, { ...closed, valid: false, reason: 'occluded' }), null);
     expect(typing.label).toBe('작업 중');
     expect(down.label).toBe('아래를 보는 중');
-    expect(down.detail).toContain('30초');
+    expect(down.detail).toContain('60초');
+    expect(down.detail).toContain('지금 5초');
     expect(turned.label).toBe('옆을 보는 중');
     for (const s of [typing, down, turned]) expect(s.label).not.toMatch(/졸음|의심|감김/);
   });

@@ -281,20 +281,15 @@ export function CheckApp() {
                 </StatusPill>
                 <p className="check-status__detail">{status.detail}</p>
                 <Progress
-                  value={c.closed_ms}
+                  value={c.asleep_ms}
                   max={c.limits.confirm_ms}
-                  mark={c.limits.suspect_ms}
                   tone="warning"
-                  label={`눈 감김 ${seconds(c.closed_ms)}초 / ${seconds(c.limits.confirm_ms)}초`}
+                  label={`잠든 모습 ${seconds(c.asleep_ms, 0)}초 / ${seconds(c.limits.confirm_ms, 0)}초`}
                 />
-                {c.head_down_ms > 0 && (
-                  <Progress
-                    value={c.head_down_ms}
-                    max={c.limits.head_down_confirm_ms}
-                    tone="neutral"
-                    label={`고개 숙임 지속 ${seconds(c.head_down_ms, 0)}초 / ${seconds(c.limits.head_down_confirm_ms, 0)}초`}
-                  />
-                )}
+                <p className="check-status__note">
+                  눈을 뜬 것이 보이지 않고(감겼거나 고개가 숙여져 가려짐) 입력과 고개 돌림이 없는 시간입니다. 눈을 뜨거나, 키보드·마우스를 쓰거나, 고개를 돌리면 0으로
+                  돌아갑니다.
+                </p>
                 {c.cooldown_ms > 0 && <p className="check-status__note">직전 알림이 끝난 뒤라 {seconds(c.cooldown_ms, 0)}초 동안은 다시 확정하지 않습니다.</p>}
               </div>
             ) : (
@@ -391,12 +386,16 @@ export function CheckApp() {
               <td>정상 · 눈 뜸</td>
             </tr>
             <tr>
-              <td>손을 떼고 3초 뒤, 눈을 2초 넘게 감기</td>
-              <td>세는 중 → 의심(0.8초) → 확정(2.0초)</td>
+              <td>손을 떼고 3초 뒤, 눈을 감고 가만히 있기</td>
+              <td>세는 중 → 의심(0.8초) → 잠든 모습이 1분 이어지면 확정</td>
+            </tr>
+            <tr>
+              <td>감고 있다가 눈을 잠깐 뜨기, 고개 돌리기, 키보드 누르기</td>
+              <td>잠든 모습 시간이 0초로 돌아감</td>
             </tr>
             <tr>
               <td>키보드나 책상 내려다보기</td>
-              <td>아래를 보는 중</td>
+              <td>아래를 보는 중 (입력 없이 1분 이어지면 확정)</td>
             </tr>
             <tr>
               <td>옆 사람·선생님 쪽으로 고개 돌리기</td>

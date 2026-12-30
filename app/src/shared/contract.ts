@@ -64,7 +64,11 @@ export interface DetectionView {
   hold: null | 'typing' | 'looking_down' | 'turned';
 }
 
-/** eye_closure = 2 s with visible eyes; nod_pattern = repeated closures + head drop; head_down = head lowered with hidden eyes for a long stretch. */
+/**
+ * What most of the confirmed minute looked like (DEC-054): eye_closure = the eyes were seen closed;
+ * head_down = the head was lowered with the eyes hidden. nod_pattern = repeated closures + head drop,
+ * found only in events recorded before 2026-12-30 — it is no longer produced.
+ */
 export type DrowsinessReason = 'eye_closure' | 'nod_pattern' | 'head_down';
 
 export type AlertStage = 'mobile_1' | 'mobile_2' | 'pc';
@@ -442,10 +446,13 @@ export interface CheckFrame {
   level: DetectionView['level'];
   face: DetectionView['face'];
   hold: DetectionView['hold'];
-  /** How long the closure being counted has lasted. Confirms at `limits.confirm_ms`. */
+  /** How long the closure being counted has lasted. Shown as suspected from `limits.suspect_ms`; confirms nothing by itself. */
   closed_ms: number;
-  /** How long the head-down, eyes-hidden, hands-off stretch has lasted (slow path). */
-  head_down_ms: number;
+  /**
+   * Observed time that has looked like sleep — eyes not seen open (closed, or hidden by a lowered head),
+   * hands off the PC, head not turning. Confirms at `limits.confirm_ms` (DEC-054). 0 when nothing is counted.
+   */
+  asleep_ms: number;
   /** Confirmations since the window started watching. The stream is throttled, so this is a counter, not a flag. */
   confirmations: number;
   last_reason: DrowsinessReason | null;
@@ -461,9 +468,9 @@ export interface CheckFrame {
     close_r: number;
     open_r: number;
     suspect_ms: number;
+    /** How long the signs of sleep must add up to (`asleep_ms`). One minute. */
     confirm_ms: number;
     head_low_deg: number;
-    head_down_confirm_ms: number;
     turned_yaw_deg: number;
     input_active_ms: number;
   };

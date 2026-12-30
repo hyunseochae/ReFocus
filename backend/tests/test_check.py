@@ -12,6 +12,8 @@ from refocus import config
 from refocus.api import create_app
 from refocus.errors import ApiError
 
+from conftest import DOZE_MS
+
 TOKEN = "k" * 48
 AUTH = {config.AUTH_HEADER: TOKEN}
 
@@ -82,14 +84,17 @@ def test_dry_run_confirms_like_a_session_but_records_and_sends_nothing(rig, fram
 
     rig.close_eyes(1_000)
     assert check(frames)["level"] == "suspect" and 900 <= check(frames)["closed_ms"] <= 1_000
-    rig.close_eyes(1_150)  # past 2.0 s, plus one more frame: the stream is throttled
+    rig.close_eyes(1_150)  # past 2.0 s: two seconds of closed eyes confirm nothing any more (DEC-054)
+    assert check(frames)["confirmations"] == 0 and 2_000 <= check(frames)["asleep_ms"] <= 2_150
+    rig.close_eyes(DOZE_MS - 2_150 + 100)  # a minute in all, plus a frame or two: the stream is throttled
     assert check(frames)["confirmations"] == 1 and check(frames)["last_reason"] == "eye_closure"
     assert rig.phase == "CHECKING"  # never ALERTING
     assert nothing_recorded(rig)
 
-    # No cooldown in a dry run: the next closure can be tried straight away.
+    # No cooldown in a dry run: the next minute can be tried straight away.
     rig.run(1_000)
-    rig.close_eyes(2_150)
+    assert check(frames)["asleep_ms"] == 0  # eyes open: the count starts from zero
+    rig.close_eyes(DOZE_MS + 100)
     assert check(frames)["confirmations"] == 2
     assert check(frames)["cooldown_ms"] == 0 and check(frames)["event_open"] is False
     assert nothing_recorded(rig)
@@ -99,12 +104,12 @@ def test_dry_run_reports_why_closed_looking_lids_are_not_counted(rig, frames):
     rig.orch.check_start()
     rig.run(3_000, idle=10_000)
     rig.close_eyes(2_500, idle=0)  # hands on the keyboard
-    assert check(frames)["hold"] == "typing" and check(frames)["closed_ms"] == 0
+    assert check(frames)["hold"] == "typing" and check(frames)["closed_ms"] == 0 and check(frames)["asleep_ms"] == 0
     assert check(frames)["input_idle_ms"] == 0
     rig.run(1_000, idle=10_000)
     rig.close_eyes(2_500, pitch=12.0, idle=10_000)  # head lowered: the eye is hidden
     assert check(frames)["hold"] == "looking_down" and check(frames)["closed_ms"] == 0
-    assert check(frames)["pitch_down_deg"] == pytest.approx(12.0) and check(frames)["head_down_ms"] > 2_000
+    assert check(frames)["pitch_down_deg"] == pytest.approx(12.0) and check(frames)["asleep_ms"] > 2_000
     rig.run(1_000, idle=10_000)
     rig.run(1_000, turned=True, idle=10_000)
     assert check(frames)["hold"] == "turned" and frames[-1]["valid"] is False
@@ -123,9 +128,8 @@ def test_dry_run_reports_the_limits_of_the_current_sensitivity(rig, frames):
         "close_r": config.CLOSE_THRESHOLDS["standard"],
         "open_r": config.REOPEN_RATIO,
         "suspect_ms": config.SUSPECT_MS,
-        "confirm_ms": config.CONFIRM_MS,
+        "confirm_ms": config.SLEEP_CONFIRM_MS,
         "head_low_deg": config.HEAD_LOW_DEG,
-        "head_down_confirm_ms": config.HEAD_DOWN_CONFIRM_MS["standard"],
         "turned_yaw_deg": config.TURNED_YAW_DEG,
         "input_active_ms": config.INPUT_ACTIVE_MS,
     }
@@ -192,7 +196,7 @@ def test_watching_a_session_changes_nothing_about_it(rig, frames):
     rig.run(2_000)
     assert check(frames)["mode"] == "session" and check(frames)["confirmations"] == 0
 
-    rig.close_eyes(2_050)  # a real confirmation: the session alerts as usual
+    rig.close_eyes(DOZE_MS)  # a real confirmation: the session alerts as usual
     assert rig.phase == "ALERTING" and len(rig.events()) == 1 and len(rig.push.sent) == 1
     assert check(frames)["confirmations"] == 1 and check(frames)["last_reason"] == "eye_closure"
     rig.close_eyes(200)
@@ -209,7 +213,7 @@ def test_the_cooldown_after_an_event_is_visible_in_the_window(rig, frames):
     rig.start("denied")
     rig.orch.check_start()
     rig.run(3_000)
-    rig.close_eyes(2_050)
+    rig.close_eyes(DOZE_MS)
     rig.orch.ack(rig.orch.event.eid, "awake", "cmd-1")
     rig.run(1_000)
     assert rig.phase == "MONITORING"

@@ -324,7 +324,7 @@ export function createMockBridge(opts: MockOptions): Bridge {
     timers.length = 0;
   };
 
-  const drowsyEvidence = () => state.dev.scenario === 'eyes_closed' || state.dev.scenario === 'nod_pattern';
+  const drowsyEvidence = () => state.dev.scenario === 'eyes_closed';
 
   function confirmDrowsiness(reason: 'eye_closure' | 'nod_pattern'): void {
     const s = state.session;
@@ -557,7 +557,7 @@ export function createMockBridge(opts: MockOptions): Bridge {
           face: 'ok',
           hold: null,
           closed_ms: blink === 1 ? 0 : Math.round(t % 3400),
-          head_down_ms: 0,
+          asleep_ms: blink === 1 ? 0 : Math.round(t % 3400),
           confirmations: 0,
           last_reason: null,
           pitch_down_deg: Math.sin(t / 1500) * 1.5,
@@ -565,7 +565,7 @@ export function createMockBridge(opts: MockOptions): Bridge {
           cooldown_ms: 0,
           event_open: false,
           sensitivity: state.settings.sensitivity,
-          limits: { close_r: 0.35, open_r: 0.55, suspect_ms: 800, confirm_ms: 2000, head_low_deg: 8, head_down_confirm_ms: 30_000, turned_yaw_deg: 40, input_active_ms: 3000 },
+          limits: { close_r: 0.35, open_r: 0.55, suspect_ms: 800, confirm_ms: 60_000, head_low_deg: 8, turned_yaw_deg: 40, input_active_ms: 3000 },
         };
       }
       emit('preview', frame);
@@ -954,10 +954,12 @@ export function createMockBridge(opts: MockOptions): Bridge {
         state.detection = { level: 'suspect', face: 'ok', hold: null };
         commit();
       });
-      t(2000, () => confirmDrowsiness('eye_closure'));
+      // The signs of sleep are confirmed when they have gone on for a minute (DEC-054).
+      t(60_000, () => confirmDrowsiness('eye_closure'));
     } else if (scenario === 'nod_pattern') {
-      if (state.event) return;
-      t(6000, () => confirmDrowsiness('nod_pattern'));
+      // Nodding off and jerking awake: the eyes open every time, so nothing is confirmed.
+      state.detection = { level: 'normal', face: 'ok', hold: null };
+      commit();
     } else if (scenario === 'looking_down') {
       state.detection = { level: 'normal', face: 'ok', hold: 'looking_down' };
       commit();

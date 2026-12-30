@@ -206,17 +206,29 @@ test('reference scenario: detect → alert → confirm → stop → session note
   await page.evaluate(() => window.refocus.invoke('dev.scenario', { scenario: 'looking_down' }));
   const held = await waitFor('held judgement', () => state(page), (s) => s.detection.hold === 'looking_down', 5_000);
   expect(held.detection.level).toBe('normal');
-  await page.waitForTimeout(4_000); // twice the 2 s that visible closed eyes would need
+  await page.waitForTimeout(4_000); // long enough for closed eyes that can be seen to be suspected (0.8 s)
   const stillHeld = await state(page);
   expect(stillHeld.phase).toBe('MONITORING');
   expect(stillHeld.event).toBeNull();
   expect(stillHeld.detection.hold).toBe('looking_down');
   await page.evaluate(() => window.refocus.invoke('dev.scenario', { scenario: 'awake' }));
   await waitFor('judgement resumed', () => state(page), (s) => s.detection.hold === null, 5_000);
+  // Looking down counted toward the minute (it shows the signs of sleep). Eyes seen open for
+  // more than 0.2 s end that stretch, so the minute below starts from zero (DEC-054).
+  await page.waitForTimeout(1_000);
 
   // ------------------------------------------------------------------ drowsiness → alerts
   await page.evaluate(() => window.refocus.invoke('dev.scenario', { scenario: 'eyes_closed' }));
-  const alerting = await waitFor('confirmation', () => state(page), (s) => s.phase === 'ALERTING', 8_000);
+  const closedAt = Date.now();
+  // Two seconds of closed eyes used to be an alert. Now they are only suspected (DEC-054) …
+  await page.waitForTimeout(5_000);
+  const suspected = await state(page);
+  expect(suspected.phase).toBe('MONITORING');
+  expect(suspected.detection.level).toBe('suspect');
+  expect(suspected.event).toBeNull();
+  // … and confirmed once the signs of sleep have gone on for a minute.
+  const alerting = await waitFor('confirmation', () => state(page), (s) => s.phase === 'ALERTING', 75_000);
+  expect(Date.now() - closedAt).toBeGreaterThan(58_000);
   const eid = alerting.event!.eid;
   expect(alerting.event!.reason).toBe('eye_closure');
   expect(['requested', 'scheduled']).toContain(alerting.event!.stages.mobile_1);
@@ -343,7 +355,7 @@ test('reference scenario: detect → alert → confirm → stop → session note
   const range = detail.dozed[0]!;
   expect(range.eid).toBe(eid);
   expect(range.reaction).toBe('direct');
-  expect(range.t1 - range.t0).toBeGreaterThan(20_000);
+  expect(range.t1 - range.t0).toBeGreaterThan(75_000); // the minute that was confirmed + the 20 s until the PC alert was answered
   expect(range.t1).toBeLessThanOrEqual(recordedAtPause);
   for (const s of detail.segments) expect(s.dozed).toBe(s.t0 < range.t1 && s.t1 > range.t0);
 

@@ -18,6 +18,7 @@ from refocus.db import Database
 from refocus.errors import ApiError
 from refocus.storage import Storage
 
+from conftest import DOZE_MS
 from test_jobs import good_note, ops, record_sessions, transcribed
 
 
@@ -221,7 +222,7 @@ def test_t33_recording_is_refused_below_the_limits(ready, free, used, blocked):
         assert "storage_blocked" in [e["code"] for e in snap["errors"]]
         assert snap["session"]["recorded_ms"] is None and files(rig) == []
     rig.run(3_000)
-    rig.close_eyes(2_050)
+    rig.close_eyes(DOZE_MS)
     assert rig.phase == "ALERTING"  # detection is unaffected
     rig.orch.ack(rig.orch.event.eid, "awake", "c")
     rig.stop()
@@ -285,7 +286,7 @@ def test_t35_a_crash_mid_lecture_keeps_the_recording_made_so_far(ready):
     rig.start(external=True)
     sid = rig.orch.session.sid
     rig.run(12_000)  # two checkpoints have gone to the DB
-    rig.close_eyes(2_050)  # an event is open when the app dies
+    rig.close_eyes(DOZE_MS)  # an event is open when the app dies
     open_eid = rig.orch.event.eid
     written = rig.orch.session.recorder.samples
     (rig.paths.clips / "0123abcd.wav.tmp").write_bytes(b"RIFF....partial")

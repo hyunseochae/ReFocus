@@ -3,13 +3,12 @@
 Input is one `Frame` of features per processed camera frame. Nothing here knows about
 images: the vision module extracts features and discards the frame.
 
-Rules (SPEC 9.2 감지 상태 전이 및 신호 정의, re-tuned on a real face — DECISION D-23..D-26):
+Rules (SPEC 9.2 감지 상태 전이 및 신호 정의, re-tuned on a real face — DECISION D-23..D-26;
+what is confirmed was changed at the user's request by DEC-054):
 - r = mean EAR of both eyes / personal open-eye median.
 - lid closed when r < threshold (0.30 / 0.35 / 0.42); clearly open at r >= 0.55. A closure
   ends when the lids stay non-closed for more than 150 ms (no sticky hysteresis).
-- continuous *counted* closure 0.8 s -> suspect, 2.0 s -> confirm.
-- or: 3 counted closures of >= 0.8 s in the last 10 s AND a head drop of >= 15 deg that
-  returned -> confirm.
+- continuous *counted* closure 0.8 s -> suspect. Nothing is confirmed from that alone.
 - a closed-looking lid is only counted where the lids can be observed:
     * not while the keyboard / mouse was used in the last 3 s (the user is working),
     * not while the head is >= 8 deg below the recent open-eye pose (looking at the desk or
@@ -18,10 +17,16 @@ Rules (SPEC 9.2 감지 상태 전이 및 신호 정의, re-tuned on a real face 
   That pose is taken from what this session observes, not from the stored calibration:
   where the camera sits (laptop on a stand, on the desk, a camera mounted higher) changes
   every absolute angle, so only differences inside the current session are used (DEC-044).
-- head down with closed-looking lids and no input for 30 s (15 / 60 s by sensitivity) ->
-  confirm as "head_down". Looking up once, or touching the keyboard, restarts it.
+- one thing is confirmed (DEC-054): the signs of sleep going on for a minute. A frame
+  shows them when the eyes are not seen open — the lids are counted as closed, or the head
+  is down with the lids hidden — and the hands are off the PC. Only observed time adds up.
+  Typing or moving the mouse, eyes clearly open for more than 0.2 s, turning the head
+  (> 40 deg, or 15 deg within 2 s) or 2 s without any such frame end the stretch, and the
+  next one starts from zero. Shorter breaks (a lost face, a flicker) only pause it.
+  The reason is "head_down" when most of the minute was head-down, else "eye_closure".
 - invalid frames (no face, several faces, one eye hidden, eye width 0, low confidence,
-  frame gap > 250 ms) reset the continuous timers and are never read as "eyes closed".
+  frame gap > 250 ms) reset the closure timer and are never read as "eyes closed". They do
+  not count toward the minute either.
 - a face turned > 40 deg is present but not judged: timers reset, not counted as absent.
 - no valid face for 2 s -> unrecognized, 15 s -> "possibly away". Both only hold judgement.
 """
@@ -40,11 +45,14 @@ InvalidReason = Literal[
 ]
 Level = Literal["normal", "suspect"]
 FaceState = Literal["ok", "unrecognized", "away"]
-ConfirmReason = Literal["eye_closure", "nod_pattern", "head_down"]
+# What most of the confirmed minute looked like. "nod_pattern" is no longer produced
+# (DEC-054); events recorded before that still carry it.
+ConfirmReason = Literal["eye_closure", "head_down"]
 Hold = Literal["typing", "looking_down", "turned"]
 Lids = Literal["open", "closed"]
-# How the expression LCD draws one eye (DEC-049).
-EYE_SHUT, EYE_NARROW, EYE_USUAL, EYE_WIDE = 0, 1, 2, 3
+# How the expression LCD draws one eye (DEC-049). There is no step above "as usual": an eye
+# opened wider than usual is drawn as usual (DEC-052).
+EYE_SHUT, EYE_NARROW, EYE_USUAL = 0, 1, 2
 
 # The open-eye pose never drifts further above (more raised than) the most lowered open-eye
 # pose this session has seen in the last few minutes.
@@ -103,6 +111,8 @@ class DetectorOutput:
     level: Level = "normal"
     face: FaceState = "ok"
     confirmed: ConfirmReason | None = None  # set exactly once per confirmation
+    # With `confirmed`: when the stretch that was confirmed began (the first of its frames).
+    onset_ms: int | None = None
     away_notice: bool = False  # set once when the 15 s mark is crossed
     awake_estimated: bool = False  # set once when the 3 s stable-open hold completes
     # Evidence used by the alert stager: a valid frame that still shows sustained closure.
@@ -116,8 +126,8 @@ class DetectorOutput:
     # frame where judgement is held (head down, hands on the keyboard). Never a guess.
     lids: Lids | None = None
     # The same frame eye by eye, (the user's left, the user's right), each EYE_SHUT ..
-    # EYE_WIDE (DEC-049). Set whenever `lids` is, and also for a wink, which the judgement
-    # itself does not read. Both shut exactly when `lids` is "closed".
+    # EYE_USUAL (DEC-049, DEC-052). Set whenever `lids` is, and also for a wink, which the
+    # judgement itself does not read. Both shut exactly when `lids` is "closed".
     eyes: tuple[int, int] | None = None
 
 
@@ -157,10 +167,8 @@ class _EyeTrack:
         was = self._open_step
         if opening < config.EYE_NARROW_BELOW or (was == EYE_NARROW and opening < config.EYE_NARROW_UNTIL):
             now = EYE_NARROW
-        elif opening >= config.EYE_WIDE_FROM or (was == EYE_WIDE and opening >= config.EYE_WIDE_UNTIL):
-            now = EYE_WIDE
         else:
-            now = EYE_USUAL
+            now = EYE_USUAL  # however far above its usual opening: the display's eyes do not grow
         self._open_step = now
         return now
 
@@ -169,7 +177,7 @@ class EyeSteps:
     """How the expression LCD draws each of the user's eyes (DEC-049) — display only.
 
     An eye is shut below the threshold the judgement uses, applied to that eye alone. An
-    open eye is narrowed, as usual or wide by comparison with how open that eye has usually
+    open eye is narrowed or as usual by comparison with how open that eye has usually
     been in this session; the comparison is learned from frames where the lids were
     observed, never from a stored number."""
 
@@ -199,14 +207,17 @@ class Detector:
     _in_run: bool = False  # the lids look closed right now (short flickers bridged)
     _last_lid_closed: int | None = None
     _closed_since: int | None = None  # start of the closure that is being *counted*
-    _run_counted: bool = False  # this closure already counted as a >= 0.8 s episode
-    _run_confirmed: bool = False  # this closure already produced a confirmation
-    _saw_open_since_count: bool = True
-    _closure_marks: deque = field(default_factory=deque)  # times a closure reached 0.8 s
     _hold: Hold | None = None
-    _low_since: int | None = None  # head down + lids hidden + no input, continuously
-    _low_last: int | None = None
     head_down_mute_until_ms: int = 0
+    # --- the stretch that looks like sleep: the one thing that is confirmed (DEC-054) ---
+    _sleep_since: int | None = None  # its first frame
+    _sleep_last: int | None = None  # its latest frame that showed the signs
+    _sleep_ms: int = 0  # observed time inside it that showed them
+    _sleep_low_ms: int = 0  # ... of which with the head down and the lids hidden
+    _sleep_counting: bool = False  # the previous frame showed them too: the interval counts
+    _sleep_confirmed: bool = False  # this stretch already produced a confirmation
+    _eyes_open_since: int | None = None  # the eyes have been clearly open since
+    _yaws: deque = field(default_factory=deque)  # (t, yaw) of the last moments: is the head turning?
     # --- head pose ---
     _pose: deque = field(default_factory=deque)  # (t, pitch) of clearly-open frames
     _pose_last_ms: int | None = None
@@ -214,8 +225,6 @@ class Detector:
     # (t, pose) candidates for the most lowered open-eye pose of the last few minutes,
     # kept in decreasing order so the first one is that maximum.
     _pose_peaks: deque = field(default_factory=deque)
-    _dropped: bool = False
-    _nod_marks: deque = field(default_factory=deque)  # times the head came back up
     # --- validity state ---
     _last_frame_ms: int | None = None
     _last_valid_ms: int | None = None
@@ -253,6 +262,7 @@ class Detector:
         t = frame.t_ms
         gap_broken = self._last_frame_ms is not None and (t - self._last_frame_ms) > config.MAX_FRAME_GAP_MS
         self._last_frame_ms = t
+        self._expire_sleep(t)
 
         if gap_broken:
             # The stretch without frames is unobserved time: continuity is lost.
@@ -288,38 +298,30 @@ class Detector:
         elif self._hold is None:  # the same frames the closure timer counts
             out.lids = "closed"
         out.eyes = self._eye_steps(frame, out.lids, lowered)
-        self._update_head_down(t, r, lowered, typing)
-        self._update_nod(t, head_low)
+        self._update_sleep(t, r, lowered, typing, frame.yaw_deg)
         self._update_awake_hold(t, r, out)
         self._track_input(frame, t, out)
         self._update_pose(t, frame.pitch_deg, r)
-        self._prune(t)
 
         closed_for = (t - self._closed_since) if self._closed_since is not None else 0
-        low_for = (t - self._low_since) if self._low_since is not None else 0
         self._level = "suspect" if closed_for >= config.SUSPECT_MS else "normal"
         # While an alert is open, staying head-down with hidden eyes is still no sign of waking.
-        out.drowsy_evidence = closed_for >= config.SUSPECT_MS or (self.event_open and low_for >= config.SUSPECT_MS)
+        still_asleep = self._sleep_counting and self._sleep_ms >= config.SUSPECT_MS
+        out.drowsy_evidence = closed_for >= config.SUSPECT_MS or (self.event_open and still_asleep)
 
         if not self.event_open and t >= self.cooldown_until_ms:
-            head_down_ms = config.HEAD_DOWN_CONFIRM_MS.get(self.sensitivity, config.HEAD_DOWN_CONFIRM_MS["standard"])
-            if closed_for >= config.CONFIRM_MS and not self._run_confirmed:
-                self._run_confirmed = True
-                out.confirmed = "eye_closure"
-            elif len(self._closure_marks) >= config.NOD_CLOSURES and len(self._nod_marks) >= 1:
-                out.confirmed = "nod_pattern"
-            elif low_for >= head_down_ms and t >= self.head_down_mute_until_ms:
-                self._low_since = None  # a new alert needs a new full stretch
-                out.confirmed = "head_down"
-            if out.confirmed:
-                # One sign = one event: consume the evidence that produced it.
-                self._closure_marks.clear()
-                self._nod_marks.clear()
+            if self._sleep_ms >= config.SLEEP_CONFIRM_MS and not self._sleep_confirmed:
+                # One stretch = one event. It goes on being watched while the alert is open
+                # and is thrown away when the event closes: the next alert needs a new minute.
+                self._sleep_confirmed = True
+                out.confirmed = "head_down" if 2 * self._sleep_low_ms > self._sleep_ms else "eye_closure"
+                out.onset_ms = self._sleep_since
         return self._finish(out, t)
 
     def tick(self, now_ms: int) -> DetectorOutput:
         """Advance time-based state when no frame arrived (camera stall is unobserved time)."""
         out = DetectorOutput()
+        self._expire_sleep(now_ms)
         if self._last_frame_ms is not None and (now_ms - self._last_frame_ms) > config.MAX_FRAME_GAP_MS:
             self._reset_continuous()
             self._eyes.forget_recent()
@@ -338,13 +340,10 @@ class Detector:
         """No re-confirmation for 60 s after an event ends (FR-14)."""
         self.event_open = False
         self.cooldown_until_ms = now_ms + config.COOLDOWN_MS
-        self._low_since = None
+        self._end_sleep()  # a new alert needs a new full stretch
         if reason == "head_down" and false_alarm:
             # "I was reading / writing": stop guessing from the head-down posture for a while.
             self.head_down_mute_until_ms = now_ms + config.HEAD_DOWN_MUTE_MS
-        self._run_confirmed = False  # a closure that outlasts the cooldown may confirm again
-        self._closure_marks.clear()
-        self._nod_marks.clear()
         self._open_since = None
         self._dip_since = None
         self._input_since = None
@@ -366,9 +365,12 @@ class Detector:
         """How long the closure that is being counted has lasted (0 when none)."""
         return max(0, now_ms - self._closed_since) if self._closed_since is not None else 0
 
-    def head_down_ms(self, now_ms: int) -> int:
-        """How long the head-down, eyes-hidden, hands-off stretch has lasted (0 when none)."""
-        return max(0, now_ms - self._low_since) if self._low_since is not None else 0
+    def sleep_ms(self, now_ms: int) -> int:
+        """Observed time that has looked like sleep in the stretch being counted (0 when
+        none). It is confirmed at config.SLEEP_CONFIRM_MS."""
+        if self._sleep_last is None or (now_ms - self._sleep_last) > config.SLEEP_GAP_MS:
+            return 0
+        return self._sleep_ms
 
     # ------------------------------------------------------------------ internals
     def _finish(self, out: DetectorOutput, t: int) -> DetectorOutput:
@@ -419,6 +421,23 @@ class Detector:
         self._dip_since = None
         self._hold = None
         self._level = "normal"
+        # Unobserved time is not time asleep: the stretch only pauses, and the interval up
+        # to the next frame is not added to it.
+        self._sleep_counting = False
+        self._eyes_open_since = None
+
+    def _end_sleep(self) -> None:
+        self._sleep_since = None
+        self._sleep_last = None
+        self._sleep_ms = 0
+        self._sleep_low_ms = 0
+        self._sleep_counting = False
+        self._sleep_confirmed = False
+
+    def _expire_sleep(self, t: int) -> None:
+        """A stretch with no sign of sleep for longer than the allowed break is over."""
+        if self._sleep_last is not None and (t - self._sleep_last) > config.SLEEP_GAP_MS:
+            self._end_sleep()
 
     def _on_invalid(self, t: int) -> None:
         # Never interpolated as closure (FR-13): timers stop, judgement is held.
@@ -435,7 +454,7 @@ class Detector:
         self._away_sent = False
         self._face = "ok"
         self._hold = "turned"
-        self._low_since = None
+        self._end_sleep()  # turning the head away is not what a sleeper does
 
     def _update_closure(self, t: int, r: float, lowered: bool, typing: bool) -> None:
         lid_closed = r < self.close_threshold
@@ -449,20 +468,12 @@ class Detector:
             and (t - self._last_lid_closed) <= config.CLOSE_BRIDGE_MS
         )
         if not (lid_closed or bridged):
-            if self._in_run:
-                self._in_run = False
-                self._closed_since = None
-                self._run_counted = False
-                self._run_confirmed = False
-            if r >= config.REOPEN_RATIO:
-                self._saw_open_since_count = True
+            self._in_run = False
+            self._closed_since = None
             self._hold = None
             return
 
-        if not self._in_run:
-            self._in_run = True
-            self._run_counted = False
-            self._run_confirmed = False
+        self._in_run = True
         carried = self._closed_since is not None and (t - self._closed_since) >= config.SUSPECT_MS
         if typing:
             # Hands on the keyboard or mouse: the user is working with lowered eyes.
@@ -477,26 +488,48 @@ class Detector:
                 self._closed_since = t
             self._hold = None
 
-        if self._closed_since is not None and not self._run_counted:
-            if (t - self._closed_since) >= config.SUSPECT_MS and self._saw_open_since_count:
-                # A new episode only counts after the eyes were seen open again (FR-12).
-                self._run_counted = True
-                self._saw_open_since_count = False
-                self._closure_marks.append(t)
+    def _update_sleep(self, t: int, r: float, lowered: bool, typing: bool, yaw: float) -> None:
+        """The stretch that is confirmed after a minute (DEC-054): the eyes not seen open,
+        the hands off the PC, the head not turning.
 
-    def _update_head_down(self, t: int, r: float, lowered: bool, typing: bool) -> None:
-        """Slow path: head down with the eyes not visibly open, hands off the PC. Lid values
-        are noisy at steep angles, so only clearly open eyes or input end the stretch; a
-        short loss of the face or a moment with the head up does not."""
-        if typing or r >= config.REOPEN_RATIO:
-            self._low_since = None
+        A frame shows the signs when the lids are counted as closed, or when the head is
+        down with the lids hidden (lid values are noisy at steep angles, so there anything
+        short of clearly open counts). Only the time between two such frames in a row is
+        added. Proof of being awake ends the stretch; a moment that shows neither — the
+        face lost, half-open eyes with the head up — only pauses it."""
+        yaws = self._yaws
+        yaws.append((t, yaw))
+        horizon = t - config.SLEEP_TURN_WINDOW_MS
+        while yaws[0][0] < horizon:
+            yaws.popleft()
+        turning = (max(y for _, y in yaws) - min(y for _, y in yaws)) >= config.SLEEP_TURN_DEG
+        open_now = r >= config.REOPEN_RATIO
+        if not open_now:
+            self._eyes_open_since = None
+        elif self._eyes_open_since is None:
+            self._eyes_open_since = t
+        seen_open = open_now and (t - self._eyes_open_since) > config.SLEEP_OPEN_BREAK_MS
+        if typing or turning or seen_open:
+            self._end_sleep()
             return
-        if not lowered or self._closed_since is not None:
-            return  # head up, or already being counted where the eyes are visible
-        if self._low_since is None or self._low_last is None or (t - self._low_last) > config.HEAD_DOWN_GAP_MS:
-            self._low_since = t
-        self._low_last = t
-        self._hold = "looking_down"
+
+        counted = self._closed_since is not None  # the lids are seen closed
+        hidden = not counted and lowered and not open_now  # head down: the lids cannot be seen
+        if hidden:
+            self._hold = "looking_down"
+        # After "I was reading" the head-down posture alone is not taken for sleep for a while.
+        if not (counted or (hidden and t >= self.head_down_mute_until_ms)):
+            self._sleep_counting = False
+            return
+        if self._sleep_since is None:
+            self._sleep_since = t
+        elif self._sleep_counting:
+            step = t - self._sleep_last
+            self._sleep_ms += step
+            if hidden:
+                self._sleep_low_ms += step
+        self._sleep_last = t
+        self._sleep_counting = True
 
     def _update_pose(self, t: int, pitch: float, r: float) -> None:
         if r < config.REOPEN_RATIO:
@@ -524,14 +557,6 @@ class Detector:
             # this session saw, never the stored calibration, which goes stale as soon as the
             # laptop or the camera is moved.
             self._pose_ref = max(recent, peaks[0][1] - POSE_SLACK_DEG)
-
-    def _update_nod(self, t: int, head_low: float) -> None:
-        if not self._dropped:
-            if head_low >= config.NOD_DROP_DEG:
-                self._dropped = True
-        elif head_low <= config.NOD_RETURN_DEG:
-            self._dropped = False
-            self._nod_marks.append(t)
 
     def _update_awake_hold(self, t: int, r: float, out: DetectorOutput) -> None:
         """Eyes seen clearly open for 3 s — toward the screen or the teacher alike (FR-20).
@@ -574,13 +599,6 @@ class Detector:
                 out.awake_estimated = True
         else:
             self._input_since = None
-
-    def _prune(self, t: int) -> None:
-        horizon = t - config.NOD_WINDOW_MS
-        while self._closure_marks and self._closure_marks[0] < horizon:
-            self._closure_marks.popleft()
-        while self._nod_marks and self._nod_marks[0] < horizon:
-            self._nod_marks.popleft()
 
 
 # ---------------------------------------------------------------------------- calibration

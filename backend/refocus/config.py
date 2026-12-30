@@ -23,7 +23,25 @@ REOPEN_RATIO = 0.55  # r at or above -> clearly open
 CLOSE_BRIDGE_MS = 150  # a closure survives shorter non-closed flickers; longer ones end it
 BLINK_IGNORE_MS = 200
 SUSPECT_MS = 800
-CONFIRM_MS = 2000
+
+# What is confirmed (DECISION DEC-054, 2026-12-30 — the user: "too sensitive ... eyes closed,
+# hardly moving, the head dropped ... alert when that has gone on for a minute or more").
+# Before that a closure of 2.0 s was confirmed, or three closures with a nod within 10 s, or
+# 30 s with the head down. Now there is one rule: the signs of sleep — eyes not seen open,
+# hands off the PC, the head not turning — add up to this much observed time.
+SLEEP_CONFIRM_MS = 60_000  # the user's number
+# A stretch survives this long without a frame that shows the signs (the face drops out
+# at steep angles; measured D-25, where it was HEAD_DOWN_GAP_MS). The break itself is not
+# counted as sleep.
+SLEEP_GAP_MS = 2000
+# Eyes clearly open for longer than this end the stretch. The same length that the awake
+# hold forgives as a blink the other way round (BLINK_IGNORE_MS): one noisy frame does
+# not wake a sleeper, a glance up does.
+SLEEP_OPEN_BREAK_MS = 200
+# Turning the head sideways by this much within the window is movement, not sleep. Neither
+# number comes from a real-face measurement; they are set far above what a still head reads.
+SLEEP_TURN_DEG = 15.0
+SLEEP_TURN_WINDOW_MS = 2000
 
 # When the lids cannot be observed (D-24). Looking down at the keyboard or desk hides the
 # eye from a camera above the screen: EAR is the same as with closed eyes.
@@ -39,17 +57,11 @@ INPUT_ACTIVE_MS = 3000  # keyboard / mouse used this recently -> the user is wor
 INPUT_AWAKE_MS = 3000  # continuous input for this long during an alert counts as awake
 INPUT_CONTINUOUS_MS = 1000
 TURNED_YAW_DEG = 40.0  # face turned further than this -> eyes not judged, but not "absent"
-# Head down with closed-looking lids, no input, without once looking up: slow path (D-25).
-# Writing or reading on the desk looks the same to the camera, so this waits much longer
-# than the 2.0 s used where the eyes are visible.
-HEAD_DOWN_CONFIRM_MS = {"low": 60_000, "standard": 30_000, "high": 15_000}
-HEAD_DOWN_GAP_MS = 2000  # the face may drop out briefly at steep angles
-HEAD_DOWN_MUTE_MS = 10 * 60_000  # after the user answers "false alarm" to a head-down alert
-
-NOD_DROP_DEG = 15.0  # below the open-eye pose by this much = dropped
-NOD_RETURN_DEG = 7.5  # back within this = returned (DECISION D-04)
-NOD_WINDOW_MS = 10_000
-NOD_CLOSURES = 3
+# Head down with closed-looking lids and no input (D-25): writing or reading on the desk
+# looks the same to the camera. It counts toward the minute above like closed eyes do, and
+# a glance up or a key press ends it. After the user answers "false alarm" to an alert that
+# was mostly head-down, the posture alone is not counted for this long.
+HEAD_DOWN_MUTE_MS = 10 * 60_000
 
 UNRECOGNIZED_MS = 2000
 AWAY_MS = 15_000
@@ -93,19 +105,18 @@ LCD_KEEPALIVE_S = 2.0
 LCD_DESIGNS = ("round", "pupil", "pixel", "cat", "ring")
 DEFAULT_LCD_DESIGN = "round"
 
-# The LCD's two eyes follow the user's two eyes separately, in four steps each: shut,
-# narrowed, as usual, wide (DEC-049). Display only — none of this takes part in the
-# drowsiness judgement. An eye counts as shut below the same threshold the judgement uses;
-# how far an open eye is open is compared with how open that eye has usually been in this
-# session. The step limits below were chosen without a real-face measurement
+# The LCD's two eyes follow the user's two eyes separately, in three steps each: shut,
+# narrowed, as usual (DEC-049). The fourth step, wide, was taken out at the user's request
+# (DEC-052): an eye opened wider than usual is drawn as usual. Display only — none of this
+# takes part in the drowsiness judgement. An eye counts as shut below the same threshold the
+# judgement uses; how far an open eye is open is compared with how open that eye has usually
+# been in this session. The step limits below were chosen without a real-face measurement
 # (`scripts/diagnose_eyes.py --eyes` takes one).
 EYE_REF_WINDOW_MS = 60_000  # "usually" = the median over this long
 EYE_REF_SAMPLE_MS = 200
-EYE_REF_MIN_SAMPLES = 10  # until then an open eye is drawn as usual, never narrowed or wide
+EYE_REF_MIN_SAMPLES = 10  # until then an open eye is drawn as usual, never narrowed
 EYE_NARROW_BELOW = 0.70  # x the eye's usual opening: drawn narrowed below this ...
 EYE_NARROW_UNTIL = 0.78  # ... until it is back above this
-EYE_WIDE_FROM = 1.20  # drawn wide from this ...
-EYE_WIDE_UNTIL = 1.12  # ... until it is back below this
 EYE_SMOOTH_FRAMES = 3  # the open steps use the median of this many frames; shutting is immediate
 WINK_MAX_YAW_DEG = 20.0  # one eye shut is drawn as a wink only with the face toward the camera
 

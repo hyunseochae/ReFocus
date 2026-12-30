@@ -45,7 +45,9 @@ export interface Flash {
 
 /**
  * What the window says about the current frame. Order matters: a just-confirmed sign first,
- * then everything that holds judgement, then the closure being counted.
+ * then everything that holds judgement, then the closure being counted. Since DEC-054 one
+ * thing is confirmed — the signs of sleep adding up to `limits.confirm_ms` — and the texts
+ * say how far that count has come.
  */
 export function deriveCheckStatus(frame: CheckedFrame, flash: Flash | null): CheckStatus {
   const c = frame.check;
@@ -87,21 +89,21 @@ export function deriveCheckStatus(frame: CheckedFrame, flash: Flash | null): Che
     return {
       tone: 'neutral',
       label: '아래를 보는 중',
-      detail: `고개가 기준보다 ${lim.head_low_deg}° 넘게 숙여져 눈을 판정하지 않습니다. 입력 없이 ${seconds(lim.head_down_confirm_ms, 0)}초 이어지면 알립니다.`,
+      detail: `고개가 기준보다 ${lim.head_low_deg}° 넘게 숙여져 눈이 보이지 않습니다. 입력 없이 이대로 ${seconds(lim.confirm_ms, 0)}초 이어지면 알립니다 (지금 ${seconds(c.asleep_ms, 0)}초).`,
     };
   }
   if (c.level === 'suspect') {
     return {
       tone: 'warning',
       label: '졸음 의심',
-      detail: `눈 감김 ${seconds(c.closed_ms)}초 — ${seconds(lim.confirm_ms)}초가 되면 확정합니다.`,
+      detail: `눈 감김 ${seconds(c.closed_ms)}초 — 움직임 없이 ${seconds(lim.confirm_ms, 0)}초 이어지면 확정합니다 (지금 ${seconds(c.asleep_ms, 0)}초).`,
     };
   }
   if (c.closed_ms > 0 || (frame.r !== null && frame.r < lim.close_r)) {
     return {
       tone: 'warning',
       label: '눈 감김 세는 중',
-      detail: `${seconds(c.closed_ms)}초 — ${seconds(lim.suspect_ms)}초부터 의심, ${seconds(lim.confirm_ms)}초에 확정합니다.`,
+      detail: `${seconds(c.closed_ms)}초 — ${seconds(lim.suspect_ms)}초부터 의심, 움직임 없이 ${seconds(lim.confirm_ms, 0)}초 이어지면 확정합니다.`,
     };
   }
   return {

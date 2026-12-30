@@ -15,6 +15,8 @@ from refocus.clock import iso
 from refocus.errors import ApiError
 from refocus.summary import build_request, estimate_request_usd
 
+from conftest import DOZE_MS
+
 SEGMENTS = [
     {"t0": 0, "t1": 2000, "text": "선점형 스케줄링을 설명합니다.", "flag": "ok"},
     {"t0": 2000, "t1": 4000, "text": "라운드 로빈은 시간 할당량을 씁니다.", "flag": "uncertain"},
@@ -315,35 +317,36 @@ def lecture(*spans: tuple[int, int]) -> dict:
 
 def test_t29_the_dozed_range_is_marked_on_the_transcript(ready):
     rig = ready
-    rig.executor.transcribe = lambda req: lecture((0, 4_000), (9_000, 10_500), (11_000, 12_500), (13_000, 15_000))
+    rig.executor.transcribe = lambda req: lecture((0, 4_000), (9_000, 10_500), (40_000, 42_000), (71_000, 73_000))
     rig.start()
     sid = rig.orch.session.sid
     rig.run(10_000)
-    eid = rig.doze()  # eyes shut from 10.05 s, confirmed at 12.05 s, answered at once
+    eid = rig.doze()  # eyes shut from 10.05 s, confirmed a minute later at 70.05 s, answered at once
     rig.run(6_000)
     rig.stop()
     detail = views.note_detail(rig.db, sid)
     (r,) = detail["dozed"]
-    # From the start of the closure that was confirmed, not from the confirmation 2 s later.
-    assert (r["eid"], r["t0"], r["t1"]) == (eid, 10_050, 12_050)
+    # From the start of the minute that was confirmed, not from the confirmation at its end.
+    assert (r["eid"], r["t0"], r["t1"]) == (eid, 10_050, 10_000 + DOZE_MS)
     assert (r["reason"], r["reaction"]) == ("eye_closure", "direct")
     assert [s["dozed"] for s in detail["segments"]] == [False, True, True, False]
-    assert detail["dozed_count"] == 1 and detail["clip"]["duration_ms"] == 18_050
+    assert detail["dozed_count"] == 1 and detail["clip"]["duration_ms"] == 10_000 + DOZE_MS + 6_000
 
 
 def test_t29_a_long_doze_is_marked_until_the_user_was_awake_again(ready):
     rig = ready
-    rig.executor.transcribe = lambda req: lecture((0, 4_000), (6_000, 20_000), (40_000, 41_000))
+    rig.executor.transcribe = lambda req: lecture((0, 4_000), (6_000, 20_000), (100_000, 101_000))
     rig.start()
     sid = rig.orch.session.sid
     rig.run(5_000)
-    rig.doze(answer=None)  # confirmed at 7.05 s, no answer
+    rig.doze(answer=None)  # eyes shut from 5.05 s, confirmed at 65.05 s, no answer
     rig.close_eyes(20_000)  # still dozing through the alerts
     rig.run(config.AWAKE_HOLD_MS + 100)  # eyes open: awake estimated
     rig.run(15_000)
     rig.stop()
     (r,) = views.note_detail(rig.db, sid)["dozed"]
-    assert r["t0"] == 5_050 and 27_050 < r["t1"] <= 27_050 + config.AWAKE_HOLD_MS + 100
+    still_shut = 5_000 + DOZE_MS + 20_000
+    assert r["t0"] == 5_050 and still_shut < r["t1"] <= still_shut + config.AWAKE_HOLD_MS + 100
     assert r["reaction"] == "estimated"
     assert [s["dozed"] for s in views.note_detail(rig.db, sid)["segments"]] == [False, True, False]
 
@@ -359,7 +362,7 @@ def test_t29_a_false_alarm_is_not_a_dozed_range(ready):
     detail = views.note_detail(rig.db, sid)
     assert detail["dozed"] == [] and not any(s["dozed"] for s in detail["segments"])
     assert views.history_detail(rig.db, sid)["events"][0]["reaction"] == "false_alarm"  # still in the history
-    assert rig.clip(sid)["samples"] == (5_000 + 2_050 + 3_000) * 16  # and nothing was cut out of the recording
+    assert rig.clip(sid)["samples"] == (5_000 + DOZE_MS + 3_000) * 16  # and nothing was cut out of the recording
 
 
 def test_t29_positions_are_in_the_recording_not_on_the_clock(ready):
@@ -373,14 +376,14 @@ def test_t29_positions_are_in_the_recording_not_on_the_clock(ready):
     rig.run(60_000, frames=False, audio=False)  # a minute's break
     rig.resume()
     rig.run(3_000)
-    rig.doze()  # 68.05 s after the start on the clock = 8.05 s into the recording
+    rig.doze()  # from 68.05 s after the start on the clock = 8.05 s into the recording
     rig.run(1_000)
     rig.stop()
     detail = views.note_detail(rig.db, sid)
-    assert detail["clip"]["duration_ms"] == 5_000 + 3_000 + 2_050 + 1_000
+    assert detail["clip"]["duration_ms"] == 5_000 + 3_000 + DOZE_MS + 1_000
     assert detail["clip"]["gaps"] == [{"at_ms": 5_000, "duration_ms": 60_000}]
     (r,) = detail["dozed"]
-    assert (r["t0"], r["t1"]) == (8_050, 10_050)
+    assert (r["t0"], r["t1"]) == (8_050, 8_000 + DOZE_MS)
     assert [s["dozed"] for s in detail["segments"]] == [False, False, True]
 
 
@@ -400,23 +403,23 @@ def test_t29_dozing_while_nothing_was_recorded_has_no_position(ready):
     assert detail["dozed"] == [] and detail["dozed_count"] == 0  # no words were recorded to mark
     assert len(views.history_detail(rig.db, sid)["events"]) == 1
     (gap,) = detail["clip"]["gaps"]
-    assert gap["at_ms"] == 4_000 and gap["duration_ms"] == 1_000 + 2_050 + 1_000  # never filled with silence
+    assert gap["at_ms"] == 4_000 and gap["duration_ms"] == 1_000 + DOZE_MS + 1_000  # never filled with silence
 
 
-def test_t29_the_range_starts_where_the_sign_began_for_each_kind_of_sign(ready):
+def test_t29_the_range_starts_where_the_minute_began_for_a_head_down_doze_too(ready):
     rig = ready
     rig.start()
     sid = rig.orch.session.sid
     rig.run(4_000)
-    low = config.HEAD_DOWN_CONFIRM_MS["standard"]
-    rig.run(low + 1_000, ear=0.018, pitch=16.8, idle=60_000)  # head down, hands off: the slow path
+    minute = config.SLEEP_CONFIRM_MS
+    rig.run(minute + 1_000, ear=0.018, pitch=16.8, idle=60_000)  # head down with hidden lids, hands off
     assert rig.phase == "ALERTING" and rig.orch.event.reason == "head_down"
     rig.orch.ack(rig.orch.event.eid, "awake", "cmd-up")
     rig.stop()
     (e,) = rig.events()
-    assert e["detected_ms"] - e["onset_ms"] == low
+    assert e["onset_ms"] == 4_050 and e["detected_ms"] - e["onset_ms"] == minute
     (r,) = views.note_detail(rig.db, sid)["dozed"]
-    assert r["t1"] - r["t0"] >= low and r["reason"] == "head_down"
+    assert r["t1"] - r["t0"] >= minute and r["reason"] == "head_down"
 
 
 # ----------------------------------------------------------------------------- T-34

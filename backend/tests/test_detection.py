@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from refocus import config
-from refocus.detection import EYE_NARROW, EYE_SHUT, EYE_USUAL, EYE_WIDE, Baseline, Calibrator, Detector, Frame, eye_aspect_ratio
+from refocus.detection import EYE_NARROW, EYE_SHUT, EYE_USUAL, Baseline, Calibrator, Detector, Frame, eye_aspect_ratio
 
 BASE = Baseline(ear_open=0.30, pitch_deg=0.0, yaw_deg=0.0)
 OPEN, CLOSED = 0.30, 0.06
@@ -49,33 +49,36 @@ def test_t11_blink_of_200ms_is_ignored():
     assert f.d.level == "normal" and not f.confirmed
 
 
-def test_t11_boundaries_790_800_1990_2000():
+def test_t11_suspect_at_800ms_and_confirmed_only_after_a_minute():
+    """DEC-054: closed eyes are confirmed when they have stayed closed for a minute. The
+    2.0 s of v1.1 confirms nothing any more."""
     f = Feeder(Detector(BASE))
     f.run(500)
-    t0 = f.t + 10  # the first closed frame starts the timer
+    t0 = f.t + 10  # the first closed frame starts the timers
     levels: dict[int, str] = {}
-    confirmed_at = None
-    for _ in range(210):
+    confirmed_at = onset = None
+    for _ in range(6_010):
         out = f.run(10, CLOSED)
         levels[f.t - t0] = out.level
         if out.confirmed and confirmed_at is None:
-            confirmed_at = f.t - t0
+            confirmed_at, onset = f.t - t0, out.onset_ms
     assert levels[790] == "normal"
     assert levels[800] == "suspect"
-    assert levels[1990] == "suspect"
-    assert confirmed_at == 2000
-    assert f.confirmed == [(t0 + 2000, "eye_closure")]
+    assert levels[2000] == levels[59_990] == "suspect"
+    assert confirmed_at == config.SLEEP_CONFIRM_MS == 60_000
+    assert onset == t0  # the stretch that was confirmed began with the first closed frame
+    assert f.confirmed == [(t0 + 60_000, "eye_closure")]
 
 
 @pytest.mark.parametrize("sensitivity,threshold", [("low", 0.30), ("standard", 0.35), ("high", 0.42)])
 def test_t11_sensitivity_thresholds(sensitivity, threshold):
     below = Feeder(Detector(BASE, sensitivity))
     below.run(300)
-    below.run(2100, OPEN * (threshold - 0.01))
+    below.run(60_100, OPEN * (threshold - 0.01), step=50)
     assert below.confirmed and below.confirmed[0][1] == "eye_closure"
     at = Feeder(Detector(BASE, sensitivity))
     at.run(300)
-    at.run(2100, OPEN * threshold + 1e-9)  # r == threshold is not "below"
+    at.run(60_100, OPEN * threshold + 1e-9, step=50)  # r == threshold is not "below"
     assert not at.confirmed
 
 
@@ -87,14 +90,28 @@ def test_t11_a_closure_ends_when_the_lids_stay_open_no_sticky_state():
     assert f.d.level == "suspect"
     f.run(900, OPEN * 0.45)  # not closed, not wide open: the closure is over after 150 ms
     assert f.d.level == "normal"
-    f.run(900, CLOSED)
-    assert not f.confirmed, "two separate 1 s closures are not one 2 s closure"
     g = Feeder(Detector(BASE))
     g.run(300)
     g.run(1000, CLOSED)
     g.run(100, OPEN * 0.45)  # a flicker shorter than 150 ms does not break it
-    g.run(1000, CLOSED)
-    assert g.confirmed and g.confirmed[0][1] == "eye_closure"
+    assert g.d.level == "suspect" and g.d.counted_closure_ms(g.t) == 1090
+
+
+def test_half_open_eyes_pause_the_minute_and_more_than_two_seconds_of_them_end_it():
+    f = Feeder(Detector(BASE))
+    f.run(300)
+    f.run(30_000, CLOSED, step=50)
+    f.run(1_500, OPEN * 0.45, step=50)  # neither closed nor clearly open: no sign of sleep, no proof of waking
+    f.run(29_800, CLOSED, step=50)
+    assert f.confirmed == []  # 59.85 s of closed eyes were seen; the time in between does not count
+    f.run(200, CLOSED, step=50)
+    assert [reason for _, reason in f.confirmed] == ["eye_closure"]
+    g = Feeder(Detector(BASE))
+    g.run(300)
+    g.run(40_000, CLOSED, step=50)
+    g.run(2_300, OPEN * 0.45, step=50)  # longer than the break a stretch survives
+    g.run(40_000, CLOSED, step=50)
+    assert g.confirmed == []
 
 
 def test_t11_working_gaze_with_blinks_never_confirms():
@@ -110,19 +127,29 @@ def test_t11_working_gaze_with_blinks_never_confirms():
         suspects += f.d.level == "suspect"
     f.run(5000, 0.191, pitch=-0.6, step=60)  # the lowest 10 % of the working gaze
     assert f.confirmed == [] and suspects == 0
-    f.run(2100, 0.014, pitch=0.1, step=60)  # eyes really closed, facing the screen
+    f.run(5_040, 0.014, pitch=0.1, step=60)  # eyes really closed, facing the screen: 5 s confirm nothing now
+    assert f.confirmed == [] and f.d.level == "suspect"
+    f.run(55_080, 0.014, pitch=0.1, step=60)  # … a minute of it does
     assert [reason for _, reason in f.confirmed] == ["eye_closure"]
 
 
-def test_t11_invalid_frames_break_the_continuous_timer():
+def test_t11_invalid_frames_break_the_closure_timer_and_are_not_counted_as_sleep():
     f = Feeder(Detector(BASE))
     f.run(300)
     f.run(1500, CLOSED)
+    assert f.d.level == "suspect"
     f.run(100, None)  # unobservable: never interpolated as closed
-    f.run(1500, CLOSED)
-    assert not f.confirmed
-    f.run(600, CLOSED)
-    assert len(f.confirmed) == 1
+    assert f.d.level == "normal"
+    f.run(700, CLOSED)
+    assert f.d.level == "normal"  # the closure timer started again from zero
+    g = Feeder(Detector(BASE))
+    g.run(300)
+    g.run(30_000, CLOSED, step=50)
+    g.run(100, None, step=50)  # the face is lost for a moment: the minute pauses, it does not start again
+    g.run(29_900, CLOSED, step=50)
+    assert g.confirmed == []  # 59.8 s of closed eyes were observed; the moment without a face is not sleep
+    g.run(200, CLOSED, step=50)
+    assert len(g.confirmed) == 1
 
 
 def test_t11_frame_gap_over_250ms_resets():
@@ -141,13 +168,30 @@ def test_t11_frame_gap_over_250ms_resets():
 
 
 
-def _nod_cycle(f: Feeder, closures: int, drop_deg: float, pause_ms: int = 400) -> None:
-    """Nodding off: the eyes close with the head up, the head sinks, then jerks back."""
-    f.run(500)
-    for _ in range(closures):
-        f.run(900, CLOSED, pitch=0.0)
-        f.run(300, CLOSED, pitch=drop_deg)
-        f.run(pause_ms, OPEN, pitch=0.0)
+def _closed_frames(d: Detector, t: int, n: int, confirmed: list) -> int:
+    for _ in range(n):
+        t += 50
+        if d.feed(frame(t, CLOSED)).confirmed:
+            confirmed.append(t)
+    return t
+
+
+def test_a_hole_in_the_frames_is_not_counted_toward_the_minute():
+    d, confirmed = Detector(BASE), []
+    t = _closed_frames(d, 0, 800, confirmed)  # 40 s
+    t += 1_900  # no frames for 1.9 s: unobserved, and short enough for the stretch to go on
+    t = _closed_frames(d, t, 399, confirmed)  # 19.9 s more: 59.85 s observed in 61.8 s
+    assert confirmed == []
+    _closed_frames(d, t, 4, confirmed)
+    assert len(confirmed) == 1
+    # A hole longer than the break a stretch survives ends it: the count starts from zero.
+    d, confirmed = Detector(BASE), []
+    t = _closed_frames(d, 0, 800, confirmed)
+    t += 2_100
+    t = _closed_frames(d, t, 1_100, confirmed)  # 55 s
+    assert confirmed == []
+    _closed_frames(d, t, 110, confirmed)
+    assert len(confirmed) == 1
 
 
 def test_t12_writing_fixture_never_confirms():
@@ -159,42 +203,36 @@ def test_t12_writing_fixture_never_confirms():
     assert f.confirmed == []
 
 
-@pytest.mark.parametrize(
-    "closures,drop,expect",
-    [(3, 15.0, True), (3, 14.9, False), (2, 15.0, False), (2, 14.9, False), (3, 30.0, True)],
-)
-def test_t12_needs_both_three_closures_and_a_returned_drop(closures, drop, expect):
-    f = Feeder(Detector(BASE))
-    _nod_cycle(f, closures, drop)
-    assert bool(f.confirmed) is expect
-    if expect:
-        assert f.confirmed[0][1] == "nod_pattern"
-
-
-
-def test_t12_closures_outside_10s_window_do_not_count():
-    f = Feeder(Detector(BASE))
-    _nod_cycle(f, 3, 20.0, pause_ms=5000)  # too far apart: never 3 within 10 s
-    assert f.confirmed == []
-
-
-
-def test_t12_closure_counts_again_only_after_eyes_opened():
+@pytest.mark.parametrize("drop", [15.0, 30.0])
+def test_t12_nodding_off_and_jerking_awake_is_not_confirmed_any_more(drop):
+    """What v1.1 confirmed within 10 s — three closures of 0.9 s with a head drop of 15 deg
+    or more — is no alert now (DEC-054): the eyes are seen open after every nod, so nothing
+    has gone on for a minute."""
     f = Feeder(Detector(BASE))
     f.run(500)
-    f.run(900, CLOSED)
-    for _ in range(3):  # broken by lost frames, but the eyes never opened in between
-        f.run(100, None)
-        f.run(900, CLOSED)
-    f.run(400, OPEN, pitch=20.0)  # one head drop with open eyes …
-    f.run(300, OPEN)  # … and back up
+    for _ in range(45):  # 72 s of it
+        f.run(900, CLOSED, pitch=0.0)
+        f.run(300, CLOSED, pitch=drop)
+        f.run(400, OPEN, pitch=0.0)
     assert f.confirmed == []
+
+
+def test_t12_the_head_sinking_and_coming_back_up_does_not_restart_the_minute():
+    """Asleep, the head sinks and is pulled back up with the eyes still shut: one stretch."""
+    f = Feeder(Detector(BASE))
+    f.run(500)
+    start = f.t + 50
+    for _ in range(4):
+        f.run(10_000, CLOSED, pitch=0.0, step=50)
+        f.run(5_000, CLOSED, pitch=22.7, step=50)  # measured dozing posture
+    f.run(100, CLOSED, pitch=22.7, step=50)
+    assert [(t - start, reason) for t, reason in f.confirmed] == [(60_000, "eye_closure")]
 
 
 def test_t12_copying_notes_from_the_board_never_confirms():
     """Looking down hides the eyes from a camera above the screen: measured EAR 0.018 with
     open eyes on the keyboard vs 0.014 with closed eyes (D-24). Repeated look-down / look-up
-    must not be read as "3 closures + nod"."""
+    must not add up to anything: every look at the board starts the count again."""
     f = Feeder(Detector(BASE))
     f.run(2000)
     held = 0
@@ -233,17 +271,16 @@ def test_t13_stalled_camera_is_unobserved_time_not_closure():
 def test_cooldown_blocks_reconfirmation_for_60s():
     f = Feeder(Detector(BASE))
     f.run(300)
-    f.run(2010, CLOSED)  # the timer starts at the first closed frame
+    f.run(60_050, CLOSED, step=50)  # the minute starts at the first closed frame
     assert len(f.confirmed) == 1
     f.d.open_event()
-    f.run(1000, CLOSED)
+    f.run(1000, CLOSED, step=50)
     f.d.close_event(f.t)
     closed_at = f.t
-    f.run(59_000, CLOSED, step=50)
+    f.run(59_900, CLOSED, step=50)  # still asleep: the next alert needs a new minute, counted from here
     assert len(f.confirmed) == 1
-    f.run(2000, CLOSED, step=50)
+    f.run(200, CLOSED, step=50)
     assert len(f.confirmed) == 2 and f.confirmed[1][0] >= closed_at + config.COOLDOWN_MS
-
 
 
 def _awake_times(steps) -> list[int]:
@@ -324,11 +361,12 @@ class Timeline:
         self.d = Detector(BASE, sensitivity)
         self.t = 0
         self.confirmed: list[tuple[int, str]] = []
+        self.onsets: list[int | None] = []
         self.holds: set = set()
         self.away = 0
         self.faces: set = set()
 
-    def run(self, ms: int, ear: float | None = OPEN, pitch: float = 0.0, idle: int | None = None, turned: bool = False, step: int = 50):
+    def run(self, ms: int, ear: float | None = OPEN, pitch: float = 0.0, idle: int | None = None, turned: bool = False, step: int = 50, yaw: float = 0.0):
         out = None
         for _ in range(ms // step):
             self.t += step
@@ -337,56 +375,134 @@ class Timeline:
             elif ear is None:
                 f = Frame.invalid(self.t)
             else:
-                f = Frame(t_ms=self.t, valid=True, ear=ear, pitch_deg=pitch, yaw_deg=0.0, input_idle_ms=idle)
+                f = Frame(t_ms=self.t, valid=True, ear=ear, pitch_deg=pitch, yaw_deg=yaw, input_idle_ms=idle)
             out = self.d.feed(f)
             if out.confirmed:
                 self.confirmed.append((self.t, out.confirmed))
+                self.onsets.append(out.onset_ms)
             self.holds.add(out.hold)
             self.faces.add(out.face)
             self.away += int(out.away_notice)
         return out
 
 
-def test_looking_down_is_held_and_only_a_long_stretch_confirms():
+def test_looking_down_is_held_and_only_a_minute_of_it_confirms():
     tl = Timeline()
     tl.run(3000)
     start = tl.t
-    out = tl.run(29_000, **KEYBOARD)
+    out = tl.run(59_000, **KEYBOARD)  # 30 s of this used to be an alert (D-25)
     assert tl.confirmed == [] and out.hold == "looking_down" and out.level == "normal"
     tl.run(1500, **KEYBOARD)
-    assert [(t - start) // 1000 for t, _ in tl.confirmed] == [30]
-    assert tl.confirmed[0][1] == "head_down"
+    assert [(t - start) // 1000 for t, _ in tl.confirmed] == [60]
+    assert tl.confirmed[0][1] == "head_down" and tl.onsets == [start + 50]
 
 
-@pytest.mark.parametrize("sensitivity,seconds", [("low", 60), ("standard", 30), ("high", 15)])
-def test_head_down_wait_follows_sensitivity(sensitivity, seconds):
+@pytest.mark.parametrize("sensitivity", ["low", "standard", "high"])
+def test_the_minute_is_the_same_at_every_sensitivity(sensitivity):
+    """The setting moves the lid threshold. How long the signs must go on is one number."""
     tl = Timeline(sensitivity)
     tl.run(3000)
-    tl.run(seconds * 1000 - 1000, **KEYBOARD)
+    tl.run(59_000, **KEYBOARD)
     assert tl.confirmed == []
     tl.run(1500, **KEYBOARD)
     assert [reason for _, reason in tl.confirmed] == ["head_down"]
+    eyes = Timeline(sensitivity)
+    eyes.run(3000)
+    eyes.run(59_900, CLOSED)
+    assert eyes.confirmed == []
+    eyes.run(200, CLOSED)
+    assert [reason for _, reason in eyes.confirmed] == ["eye_closure"]
 
 
-def test_looking_up_or_touching_the_keyboard_restarts_the_head_down_wait():
+def test_looking_up_or_touching_the_keyboard_starts_the_minute_again():
     tl = Timeline()
     tl.run(3000)
-    for _ in range(6):  # 2.5 minutes of writing with a glance up every 25 s
-        tl.run(25_000, **KEYBOARD)
+    for _ in range(6):  # five minutes of writing with a glance up every 50 s
+        tl.run(50_000, **KEYBOARD)
         tl.run(600)
     assert tl.confirmed == []
-    for _ in range(6):  # looking at the keyboard, a key press every 20 s
-        tl.run(20_000, **KEYBOARD)
+    for _ in range(6):  # looking at the keyboard, a key press every 50 s
+        tl.run(50_000, **KEYBOARD)
         tl.run(200, **KEYBOARD, idle=50)
+    assert tl.confirmed == []
+    for _ in range(6):  # eyes shut with the head up, a key press every 50 s
+        tl.run(50_000, CLOSED)
+        tl.run(200, CLOSED, idle=50)
     assert tl.confirmed == []
 
 
-def test_a_short_loss_of_the_face_does_not_restart_the_head_down_wait():
+def test_eyes_open_for_a_moment_do_not_restart_the_minute_but_a_glance_does():
     tl = Timeline()
     tl.run(3000)
-    for _ in range(31):  # measured: the face drops out for a moment at steep angles
+    tl.run(30_000, CLOSED)
+    tl.run(200, OPEN)  # 0.2 s: a flicker of the lids, or a noisy reading
+    tl.run(30_100, CLOSED)
+    assert len(tl.confirmed) == 1
+    tl = Timeline()
+    tl.run(3000)
+    tl.run(30_000, CLOSED)
+    tl.run(300, OPEN)  # seen open for longer than 0.2 s: awake
+    tl.run(59_900, CLOSED)
+    assert tl.confirmed == []
+    tl.run(200, CLOSED)
+    assert len(tl.confirmed) == 1
+
+
+def test_turning_the_head_is_movement_and_starts_the_minute_again():
+    tl = Timeline()
+    tl.run(3000)
+    tl.run(40_000, CLOSED)
+    tl.run(41_000, CLOSED, yaw=config.SLEEP_TURN_DEG + 1)  # the head swings to the side, the lids still read closed
+    assert tl.confirmed == []  # 81 s of closed-looking eyes, but not one still minute
+    tl.run(21_100, CLOSED, yaw=config.SLEEP_TURN_DEG + 1)
+    assert len(tl.confirmed) == 1 and tl.confirmed[0][0] - tl.onsets[0] == config.SLEEP_CONFIRM_MS
+    # A smaller turn is not movement …
+    tl = Timeline()
+    tl.run(3000)
+    tl.run(30_000, CLOSED)
+    tl.run(30_100, CLOSED, yaw=config.SLEEP_TURN_DEG - 1)
+    assert len(tl.confirmed) == 1
+    # … and neither is a head that lolls 20 deg to the side over a minute.
+    tl = Timeline()
+    tl.run(3000)
+    for i in range(1_300):
+        tl.run(50, CLOSED, yaw=i * 20.0 / 1_300)
+    assert len(tl.confirmed) == 1
+
+
+def test_the_reason_says_what_most_of_the_minute_looked_like():
+    tl = Timeline()
+    tl.run(3000)
+    tl.run(25_000, **KEYBOARD)  # head down, lids hidden …
+    tl.run(36_000, CLOSED, pitch=0.0)  # … then the head comes up and the eyes are seen closed
+    assert [reason for _, reason in tl.confirmed] == ["eye_closure"]
+    tl = Timeline()
+    tl.run(3000)
+    tl.run(36_000, **KEYBOARD)
+    tl.run(25_000, CLOSED, pitch=0.0)
+    assert [reason for _, reason in tl.confirmed] == ["head_down"]
+
+
+def test_the_onset_is_the_first_frame_of_the_stretch_even_when_it_paused():
+    tl = Timeline()
+    tl.run(3000)
+    start = tl.t + 50
+    tl.run(30_000, CLOSED)
+    tl.run(1_000, None)  # the face is lost for a second
+    tl.run(30_200, CLOSED)
+    ((when, _),) = tl.confirmed
+    # More than a minute on the clock: the lost second lies inside the range but was not counted.
+    assert tl.onsets == [start] and when - start == config.SLEEP_CONFIRM_MS + 1_050
+
+
+def test_a_short_loss_of_the_face_does_not_restart_the_minute():
+    tl = Timeline()
+    tl.run(3000)
+    for _ in range(70):  # measured: the face drops out for a moment at steep angles
         tl.run(900, **KEYBOARD)
         tl.run(100, None)
+    assert tl.confirmed == []  # 70 s on the clock, of which 59.5 s were seen
+    tl.run(900, **KEYBOARD)
     assert [reason for _, reason in tl.confirmed] == ["head_down"]
 
 
@@ -400,13 +516,13 @@ def test_noisy_lid_values_while_head_down_do_not_restart_the_wait():
         t += 50
         d.feed(Frame(t_ms=t, valid=True, ear=0.229, pitch_deg=0.0, yaw_deg=0.0))
     start = t
-    for i in range(640):  # 32 s
+    for i in range(1_300):  # 65 s
         t += 50
         ear = 0.085 if i % 7 in (0, 1, 2, 3) else 0.03  # 200 ms above the threshold, again and again
         out = d.feed(Frame(t_ms=t, valid=True, ear=ear, pitch_deg=22.7, yaw_deg=0.0))
         if out.confirmed:
             confirmed.append(((t - start) // 1000, out.confirmed))
-    assert confirmed == [(30, "head_down")]
+    assert confirmed == [(60, "head_down")]
 
 
 def test_typing_means_working_not_dozing():
@@ -414,19 +530,21 @@ def test_typing_means_working_not_dozing():
     tl.run(3000)
     out = tl.run(20_000, ear=0.018, pitch=2.0, idle=400)  # eyes on the keyboard, head barely moved
     assert tl.confirmed == [] and out.hold == "typing" and out.level == "normal"
-    tl.run(1900, ear=0.018, pitch=2.0, idle=3500)  # hands still for 3.5 s: now it is counted
-    assert tl.confirmed == []
-    tl.run(200, ear=0.018, pitch=2.0, idle=5500)
+    out = tl.run(59_900, ear=0.018, pitch=2.0, idle=3500)  # hands still for 3.5 s: now it is counted
+    assert tl.confirmed == [] and out.hold is None and out.level == "suspect"
+    tl.run(200, ear=0.018, pitch=2.0, idle=60_000)
     assert [reason for _, reason in tl.confirmed] == ["eye_closure"]
 
 
-def test_eyes_closed_first_then_the_head_sinks_is_confirmed_on_time():
+def test_eyes_closed_first_then_the_head_sinks_is_one_stretch_of_closed_eyes():
     tl = Timeline()
     tl.run(3000)
     start = tl.t + 50
     tl.run(900, CLOSED, pitch=0.0)  # 0.9 s closed with the head up
-    tl.run(1200, CLOSED, pitch=22.7)  # then the head drops (measured dozing posture)
-    assert [(t - start, reason) for t, reason in tl.confirmed] == [(2000, "eye_closure")]
+    out = tl.run(1200, CLOSED, pitch=22.7)  # then the head drops (measured dozing posture)
+    assert out.hold is None and out.level == "suspect" and out.lids == "closed"  # still counted as closed eyes
+    tl.run(58_000, CLOSED, pitch=22.7)
+    assert [(t - start, reason) for t, reason in tl.confirmed] == [(60_000, "eye_closure")]
 
 
 def test_head_going_down_together_with_the_eyes_is_a_look_down():
@@ -453,8 +571,10 @@ def test_watching_the_teacher_does_not_make_the_screen_pose_look_lowered():
     tl.run(2000)
     tl.run(90_000, OPEN, pitch=-14.5)  # 90 s looking up at the teacher
     start = tl.t + 50
-    tl.run(2100, CLOSED, pitch=0.0)  # back at the screen and the eyes close at once
-    assert [(t - start, reason) for t, reason in tl.confirmed] == [(2000, "eye_closure")]
+    out = tl.run(2100, CLOSED, pitch=0.0)  # back at the screen and the eyes close at once
+    assert out.hold is None and out.level == "suspect"  # counted as closed eyes, not held as "looking down"
+    tl.run(58_000, CLOSED, pitch=0.0)
+    assert [(t - start, reason) for t, reason in tl.confirmed] == [(60_000, "eye_closure")]
 
 
 def test_the_open_eye_pose_follows_a_change_of_posture():
@@ -465,7 +585,9 @@ def test_the_open_eye_pose_follows_a_change_of_posture():
     tl.run(30_000, OPEN, pitch=10.0)  # the user now sits lower, eyes visibly open
     start = tl.t + 50
     out = tl.run(2100, CLOSED, pitch=11.0)
-    assert out.hold is None and [(t - start, r) for t, r in tl.confirmed] == [(2000, "eye_closure")]
+    assert out.hold is None and out.level == "suspect"
+    tl.run(58_000, CLOSED, pitch=11.0)
+    assert [(t - start, r) for t, r in tl.confirmed] == [(60_000, "eye_closure")]
 
 
 # ----------------------------------------------------------------------------- where the camera sits (DEC-044)
@@ -473,7 +595,7 @@ def test_a_stale_calibration_pose_does_not_pin_the_reference():
     """Recorded on a real face (PROGRESS, 2026-12-09): the stored calibration had pitch +4.9
     while the same user looked at the screen at -6.5. With the reference floored at
     calibration - 6 = -1.1, it sat 5.4 deg below the real screen pose, so a look at the desk
-    that lowered the head by 8 .. 13 deg was counted as closed eyes and confirmed after 2 s.
+    that lowered the head by 8 .. 13 deg was counted as closed eyes (and, then, confirmed after 2 s).
     The desk pitch used here (+4.0) is illustrative, not a measurement."""
     tl = Timeline()
     tl.d = Detector(Baseline(ear_open=0.303, pitch_deg=4.9, yaw_deg=0.0))
@@ -493,8 +615,10 @@ def test_judgement_does_not_depend_on_where_the_camera_sits(camera_offset):
     assert out.hold == "looking_down" and tl.confirmed == []
     tl.run(3_000, OPEN, pitch=camera_offset)
     start = tl.t + 50
-    tl.run(2_100, CLOSED, pitch=camera_offset)  # eyes closed at the screen pose
-    assert [(t - start, reason) for t, reason in tl.confirmed] == [(2000, "eye_closure")]
+    out = tl.run(2_100, CLOSED, pitch=camera_offset)  # eyes closed at the screen pose
+    assert out.hold is None and out.level == "suspect"
+    tl.run(58_000, CLOSED, pitch=camera_offset)
+    assert [(t - start, reason) for t, reason in tl.confirmed] == [(60_000, "eye_closure")]
 
 
 def test_the_remembered_screen_pose_expires_after_ten_minutes():
@@ -508,24 +632,24 @@ def test_the_remembered_screen_pose_expires_after_ten_minutes():
     assert out.hold == "looking_down"  # now -9 is the working pose, and 0 is 9 deg below it
 
 
-def test_false_alarm_on_a_head_down_alert_mutes_that_path_for_ten_minutes():
+def test_false_alarm_on_a_head_down_alert_mutes_that_posture_for_ten_minutes():
     tl = Timeline()
     tl.run(3000)
-    tl.run(31_000, **KEYBOARD)
+    tl.run(61_000, **KEYBOARD)
     assert [reason for _, reason in tl.confirmed] == ["head_down"]
     tl.d.open_event()
     muted_at = tl.t
     tl.d.close_event(tl.t, reason="head_down", false_alarm=True)  # "I was reading"
-    tl.run(9 * 60_000, **KEYBOARD, step=200)
-    assert len(tl.confirmed) == 1
-    tl.run(2100, CLOSED, pitch=0.0)  # the visible-eye path still works meanwhile
+    out = tl.run(8 * 60_000, **KEYBOARD, step=200)
+    assert len(tl.confirmed) == 1 and out.hold == "looking_down"  # still shown as held, not counted
+    tl.run(60_100, CLOSED, pitch=0.0)  # closed eyes that can be seen still count meanwhile
     assert [reason for _, reason in tl.confirmed] == ["head_down", "eye_closure"]
     tl.d.open_event()
     tl.d.close_event(tl.t, reason="eye_closure", false_alarm=False)
     tl.run(1000)
-    tl.run(2 * 60_000, **KEYBOARD, step=200)  # the mute runs out during this stretch
+    tl.run(3 * 60_000, **KEYBOARD, step=200)  # the mute runs out during this stretch
     when, reason = tl.confirmed[2]
-    assert reason == "head_down" and when >= muted_at + 10 * 60_000
+    assert reason == "head_down" and when >= muted_at + config.HEAD_DOWN_MUTE_MS + config.SLEEP_CONFIRM_MS
 
 
 def test_head_down_persisting_is_evidence_while_an_alert_is_open():
@@ -623,36 +747,42 @@ def test_each_eye_is_reported_by_itself():
 
 def test_shutting_is_immediate_and_one_noisy_frame_does_not_change_an_open_step():
     e = Eyes()
-    assert e.see(67, USUAL, 0.31).eyes == BOTH_USUAL  # one frame that reads wide on the right
+    assert e.see(67, USUAL, USUAL * 0.6).eyes == BOTH_USUAL  # one frame that reads narrowed on the right
     assert e.see(67, USUAL, USUAL).eyes == BOTH_USUAL
     assert e.see(67, 0.02, 0.02).eyes == BOTH_SHUT  # the first shut frame, not the third
     assert e.see(67, USUAL, USUAL).eyes == BOTH_USUAL  # and open again at once
 
 
-def test_wide_and_narrowed_are_measured_against_the_usual_opening_of_this_session():
+def test_narrowed_is_measured_against_the_usual_opening_of_this_session():
     e = Eyes()
-    assert e.see(300, USUAL * 1.25, USUAL * 1.25).eyes == (EYE_WIDE, EYE_WIDE)
-    assert e.see(300, USUAL, USUAL).eyes == BOTH_USUAL
     assert e.see(300, USUAL * 0.6, USUAL * 0.6).eyes == (EYE_NARROW, EYE_NARROW)  # r = 0.48: not shut
-    assert e.see(300, USUAL * 1.25, USUAL).eyes == (EYE_WIDE, EYE_USUAL)  # one eye alone
+    assert e.see(300, USUAL, USUAL).eyes == BOTH_USUAL
+    assert e.see(300, USUAL * 0.6, USUAL).eyes == (EYE_NARROW, EYE_USUAL)  # one eye alone
     # The same reading is "as usual" for someone whose eyes are usually that open.
     other = Eyes(warm=False)
-    other.see(3000, USUAL * 1.25, USUAL * 1.25)
-    assert other.see(300, USUAL * 1.25, USUAL * 1.25).eyes == BOTH_USUAL
+    other.see(3000, USUAL * 0.6, USUAL * 0.6)
+    assert other.see(300, USUAL * 0.6, USUAL * 0.6).eyes == BOTH_USUAL
+
+
+def test_an_eye_opened_wider_than_usual_is_drawn_as_usual():
+    """DEC-052: the display's eyes do not grow. There is no step above "as usual"."""
+    e = Eyes()
+    for opening in (1.12, 1.20, 1.25, 1.6, 2.5):
+        assert e.see(300, USUAL * opening, USUAL * opening).eyes == BOTH_USUAL
+    assert e.see(300, USUAL * 1.6, USUAL).eyes == BOTH_USUAL  # one eye alone neither
+    assert e.see(300, USUAL * 1.6, USUAL * 0.6).eyes == (EYE_USUAL, EYE_NARROW)
+    assert EYE_USUAL == max(EYE_SHUT, EYE_NARROW, EYE_USUAL) == 2  # the steps the display is ever told
 
 
 def test_the_open_steps_do_not_flicker_at_their_limits():
     e = Eyes()
-    assert e.see(300, USUAL * 1.21, USUAL).eyes == (EYE_WIDE, EYE_USUAL)
-    assert e.see(300, USUAL * 1.15, USUAL).eyes == (EYE_WIDE, EYE_USUAL)  # still above 1.12
-    assert e.see(300, USUAL * 1.10, USUAL).eyes == BOTH_USUAL
-    assert e.see(300, USUAL * 1.15, USUAL).eyes == BOTH_USUAL  # and not wide again below 1.20
     assert e.see(300, USUAL, USUAL * 0.69).eyes == (EYE_USUAL, EYE_NARROW)
     assert e.see(300, USUAL, USUAL * 0.75).eyes == (EYE_USUAL, EYE_NARROW)  # still below 0.78
     assert e.see(300, USUAL, USUAL * 0.80).eyes == BOTH_USUAL
+    assert e.see(300, USUAL, USUAL * 0.75).eyes == BOTH_USUAL  # and not narrowed again above 0.70
 
 
-def test_nothing_is_called_wide_or_narrowed_before_the_session_has_seen_the_eyes():
+def test_nothing_is_called_narrowed_before_the_session_has_seen_the_eyes():
     e = Eyes(warm=False)
     assert e.see(67, 0.40, 0.40).eyes == BOTH_USUAL  # far above the calibrated 0.30, but no comparison yet
     assert e.see(67, 0.14, 0.14).eyes == BOTH_USUAL
@@ -709,12 +839,12 @@ def test_the_eye_steps_change_nothing_that_is_judged():
     """The same lecture seen with and without readings per eye gives the same judgement."""
     plain, split = Detector(BASE), Detector(BASE)
     t, seen = 0, []
-    script = [(3000, OPEN), (2100, CLOSED), (1000, OPEN)]
+    script = [(3000, OPEN), (60_100, CLOSED), (1000, OPEN)]
     for ms, ear in script:
         for _ in range(ms // 50):
             t += 50
             a = plain.feed(frame(t, ear))
             b = split.feed(two_eyes(t, ear * 1.1, ear * 0.9))  # the same mean, unequal eyes
-            assert (a.level, a.confirmed, a.lids, a.hold, a.r) == (b.level, b.confirmed, b.lids, b.hold, pytest.approx(b.r))
+            assert (a.level, a.confirmed, a.onset_ms, a.lids, a.hold, a.r) == (b.level, b.confirmed, b.onset_ms, b.lids, b.hold, pytest.approx(b.r))
             seen.append(a.confirmed)
     assert "eye_closure" in seen

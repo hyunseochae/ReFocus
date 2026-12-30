@@ -8,9 +8,10 @@ user presses 시작. Only numbers derived from face landmarks are written — ne
   python scripts/diagnose_eyes.py <output.jsonl> --eyes
 
 --eyes walks through the poses the expression LCD mirrors eye by eye (DEC-049): eyes as
-usual, wide, narrowed, a wink with each eye. Each row holds both eyes' readings (`ear_a` is
+usual, narrowed, a wink with each eye. Each row holds both eyes' readings (`ear_a` is
 the person's own right eye, `ear_b` the left), so the step limits in config.py can be set
-from a real face.
+from a real face. Wide-open eyes are no longer drawn differently (DEC-052), so there is no
+pose for them.
 """
 
 from __future__ import annotations
@@ -39,7 +40,6 @@ PHASES = [
 
 EYE_PHASES = [
     ("usual", "노트북 화면을 평소처럼 보세요", 6.0, False),
-    ("wide", "눈을 크게 뜨고 화면을 보세요", 5.0, False),
     ("narrow", "눈을 가늘게 뜨고 화면을 보세요", 5.0, False),
     ("wink_left", "왼쪽 눈만 감으세요 (오른쪽 눈은 뜬 채로, 얼굴은 화면을 향하게)", 5.0, False),
     ("wink_right", "오른쪽 눈만 감으세요 (왼쪽 눈은 뜬 채로, 얼굴은 화면을 향하게)", 5.0, False),

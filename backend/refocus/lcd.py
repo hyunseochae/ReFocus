@@ -3,15 +3,16 @@
 A Waveshare ESP32-S3-LCD-1.47B on a USB serial port draws a pair of eyes (firmware/). The
 backend tells it which face to show, one byte:
   b"1"        a drowsiness event is open                    -> red angry eyes
-  b"A".."P"   a session is watching: each of the user's eyes in one of four steps
-              (shut, narrowed, as usual, wide)              -> calm eyes drawn that way (DEC-049)
+  b"A".."K"   a session is watching: each of the user's eyes in one of three steps
+              (shut, narrowed, as usual)                    -> calm eyes drawn that way (DEC-049;
+              a fourth step, wide, was taken out by DEC-052 and is never sent)
   b"o" b"c"   the same for firmware that knows only both lids open / both closed (DEC-047)
   b"0"        anything else                                 -> calm eyes that blink by themselves
 and, from the user's settings, which way up to draw it — b"n" upright (USB connector on the
 left) or b"f" turned 180 degrees — and which eyes to draw: b"q" .. b"u", one of
-config.LCD_DESIGNS (DEC-050). Those bytes are all that leaves the PC on this link: two
-bits per eye, never a frame, a landmark, a measurement, a score, a transcript or a name. The
-only thing read back is the line the firmware answers b"?" with.
+config.LCD_DESIGNS (DEC-050). Those bytes are all that leaves the PC on this link: one
+of three steps per eye, never a frame, a landmark, a measurement, a score, a transcript or
+a name. The only thing read back is the line the firmware answers b"?" with.
 
 The display is never required. No hardware, no pyserial, a port another program holds or
 a cable pulled mid-session only mean the display is not updated; detection and alerts do
@@ -39,7 +40,10 @@ UPRIGHT = b"n"
 FLIPPED = b"f"
 LIDS_SINCE_VERSION = 3  # older firmware ignores b"o" / b"c" and would be left showing a stale face
 EYES_SINCE_VERSION = 4  # ... and firmware before this one ignores the bytes for each eye
-EYE_STEPS = 4  # shut, narrowed, as usual, wide — the numbering of refocus.detection
+EYE_STEPS = 3  # shut, narrowed, as usual — the numbering of refocus.detection
+# The byte keeps two bits for each eye, as protocol 4 laid it out when there was a fourth
+# step. Firmware on a board decodes it that way, so the layout stays although 3 is not sent.
+_EYE_SLOTS = 4
 _EYES_BASE = ord("A")
 DESIGN_SINCE_VERSION = 5  # firmware before this one has one design and ignores the bytes for others
 _DESIGN_BASE = ord("q")
@@ -47,10 +51,11 @@ _DESIGN_BASE = ord("q")
 
 def eyes_byte(left: int, right: int) -> bytes:
     """The face byte for the two eyes as the user sees the display: `left` is drawn on the
-    left of the screen and is the user's own left eye, as in a mirror. b"A" .. b"P"."""
+    left of the screen and is the user's own left eye, as in a mirror. One of nine bytes
+    between b"A" (both shut) and b"K" (both as usual)."""
     if not (0 <= left < EYE_STEPS and 0 <= right < EYE_STEPS):
-        raise ValueError("an eye is drawn in one of four steps")
-    return bytes([_EYES_BASE + left * EYE_STEPS + right])
+        raise ValueError("an eye is drawn in one of three steps")
+    return bytes([_EYES_BASE + left * _EYE_SLOTS + right])
 
 
 def design_byte(name: str) -> bytes:
@@ -182,8 +187,8 @@ class LcdLink:
             self._wake.set()
 
     def set_eyes(self, steps: tuple[int, int] | None) -> None:
-        """The same frame eye by eye: (the user's left, the user's right), each 0 shut .. 3
-        wide; None when the eyes were not observed. Called once per camera frame, with
+        """The same frame eye by eye: (the user's left, the user's right), each 0 shut .. 2
+        as usual; None when the eyes were not observed. Called once per camera frame, with
         set_lids; returns at once."""
         if steps is not None:
             steps = (int(steps[0]), int(steps[1]))

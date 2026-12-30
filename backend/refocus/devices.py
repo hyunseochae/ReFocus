@@ -85,15 +85,30 @@ def encode_preview_image(frame_bgr: np.ndarray) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
 
+def largest_face(faces: list) -> int:
+    """Which of the faces takes up the most of the picture: the person at the PC, not someone
+    behind or beside them (DECISION DEC-055). The first one when they are the same size."""
+
+    def area(lm: Any) -> float:
+        xs = [p.x for p in lm]
+        ys = [p.y for p in lm]
+        return (max(xs) - min(xs)) * (max(ys) - min(ys))
+
+    return max(range(len(faces)), key=lambda i: area(faces[i]))
+
+
 def features_from_result(result: Any, t_ms: int, width: int, height: int) -> tuple[Frame, dict]:
-    """Landmarker result -> (Frame, preview). The image itself is not used past this point."""
+    """Landmarker result -> (Frame, preview). The image itself is not used past this point.
+
+    With several faces in the picture the biggest one is judged and the others are left
+    alone (DEC-055, the user's request). v1.1 threw such a frame away, which stopped all
+    judgement for as long as anyone else could be seen — in a lecture room, always."""
     faces = result.face_landmarks or []
     empty = {"valid": False, "reason": "no_face", "points": [], "eyes": _PREVIEW_EYES, "r": None, "ear": None, "pitch_deg": None, "yaw_deg": None}
     if len(faces) == 0:
         return Frame.invalid(t_ms, "no_face"), empty
-    if len(faces) > 1:
-        return Frame.invalid(t_ms, "multi_face"), {**empty, "reason": "multi_face"}
-    lm = faces[0]
+    which = largest_face(faces) if len(faces) > 1 else 0
+    lm = faces[which]
     pts = np.array([[p.x * width, p.y * height] for p in lm], dtype=np.float64)
     points: list[float] = []
     for idx in _PREVIEW_ORDER:
@@ -107,9 +122,9 @@ def features_from_result(result: Any, t_ms: int, width: int, height: int) -> tup
     if ear_a is None or ear_b is None:
         return Frame.invalid(t_ms, "eye_width_zero"), {**preview, "valid": False, "reason": "occluded"}
     matrices = result.facial_transformation_matrixes or []
-    if not matrices:
+    if len(matrices) <= which:
         return Frame.invalid(t_ms, "low_confidence"), {**preview, "valid": False, "reason": "low_confidence"}
-    pitch, yaw = head_angles(np.asarray(matrices[0]))
+    pitch, yaw = head_angles(np.asarray(matrices[which]))  # the same face's own pose
     preview["pitch_deg"] = round(pitch, 1)
     preview["yaw_deg"] = round(yaw, 1)
     if abs(yaw) > config.TURNED_YAW_DEG:
@@ -211,7 +226,7 @@ class OpenCvCamera:
         options = vision.FaceLandmarkerOptions(
             base_options=mp_python.BaseOptions(model_asset_path=str(self._model_path)),
             running_mode=vision.RunningMode.VIDEO,
-            num_faces=2,  # needed to notice a second face
+            num_faces=2,  # a second face is found so that the bigger of the two can be chosen (DEC-055)
             min_face_detection_confidence=config.MIN_CONFIDENCE,
             min_face_presence_confidence=config.MIN_CONFIDENCE,
             min_tracking_confidence=config.MIN_CONFIDENCE,

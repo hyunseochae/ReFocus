@@ -6,10 +6,10 @@ import { Button, Card, Chip, InlineAlert, Loading, Toggle } from './ui';
 
 const SCENARIOS: { value: DevScenario; label: string; hint: string }[] = [
   { value: 'awake', label: '정상', hint: '정면 개안' },
-  { value: 'eyes_closed', label: '눈 감김 지속', hint: '0.8초 의심 → 2.0초 확정' },
-  { value: 'nod_pattern', label: '반복 닫힘 + 떨굼', hint: '10초 내 3회 + 15° 이상' },
+  { value: 'eyes_closed', label: '눈 감김 지속', hint: '0.8초 의심 → 1분 이어지면 확정' },
+  { value: 'nod_pattern', label: '졸다 깨다 반복', hint: '눈을 뜰 때마다 다시 셈 — 확정 0건이어야 함' },
   { value: 'writing', label: '필기', hint: '고개만 숙임 — 확정 0건이어야 함' },
-  { value: 'looking_down', label: '아래 보기 (눈 가려짐)', hint: '판정 보류 · 30초 이어지면 알림' },
+  { value: 'looking_down', label: '아래 보기 (눈 가려짐)', hint: '판정 보류 · 1분 이어지면 알림' },
   { value: 'face_lost', label: '얼굴 없음', hint: '2초 미인식 · 15초 자리 비움 가능' },
 ];
 

@@ -57,10 +57,50 @@ def test_a_face_turned_far_away_carries_no_readings_per_eye():
     assert frame.invalid_reason == "turned" and frame.ear_left is None and frame.ear_right is None
 
 
-def test_no_face_and_two_faces_carry_nothing():
+def test_no_face_carries_nothing():
     none = SimpleNamespace(face_landmarks=[], facial_transformation_matrixes=[])
-    one = face(0.3, 0.3)
-    two = SimpleNamespace(face_landmarks=one.face_landmarks * 2, facial_transformation_matrixes=one.facial_transformation_matrixes * 2)
-    for result, reason in ((none, "no_face"), (two, "multi_face")):
-        frame, _ = features_from_result(result, 100, W, H)
-        assert frame.invalid_reason == reason and frame.ear_left is None
+    frame, preview = features_from_result(none, 100, W, H)
+    assert frame.invalid_reason == "no_face" and frame.ear_left is None and preview["reason"] == "no_face"
+
+
+def smaller(result: SimpleNamespace, scale: float, to_x: float, to_y: float) -> list:
+    """The same face further from the camera: its points drawn smaller around another place."""
+    return [SimpleNamespace(x=to_x + (p.x - 0.5) * scale, y=to_y + (p.y - 0.5) * scale) for p in result.face_landmarks[0]]
+
+
+def together(*faces: tuple[list, np.ndarray]) -> SimpleNamespace:
+    return SimpleNamespace(face_landmarks=[lm for lm, _ in faces], facial_transformation_matrixes=[m for _, m in faces])
+
+
+def test_with_several_faces_the_biggest_one_is_judged():
+    """DEC-055: someone behind or beside the user no longer stops the judgement. v1.1 called
+    such a frame invalid ("multi_face")."""
+    me = face(person_right=0.30, person_left=0.24)  # eyes open, facing the camera
+    behind = face(person_right=0.03, person_left=0.03, yaw_deg=30.0)  # eyes shut, turned: a different face
+    near = (me.face_landmarks[0], me.facial_transformation_matrixes[0])
+    far = (smaller(behind, 0.6, 0.85, 0.2), behind.facial_transformation_matrixes[0])
+    alone, _ = features_from_result(me, 100, W, H)
+    for order in ((near, far), (far, near)):  # whichever the model lists first
+        frame, preview = features_from_result(together(*order), 100, W, H)
+        assert frame.valid and frame.invalid_reason is None
+        assert (frame.ear_left, frame.ear_right) == (pytest.approx(0.24), pytest.approx(0.30))  # my eyes, not theirs
+        assert frame.yaw_deg == pytest.approx(0.0)  # and my own head pose, not the other face's
+        assert frame == alone  # exactly what the same face gives when it is alone
+        assert preview["valid"] is True and preview["reason"] is None and preview["ear"] == pytest.approx(0.27)
+
+
+def test_the_other_face_is_never_judged_even_when_mine_cannot_be():
+    me = face(0.28, 0.03, yaw_deg=45.0)  # turned far away: my frame is "turned"
+    behind = face(0.30, 0.30)
+    result = together((me.face_landmarks[0], me.facial_transformation_matrixes[0]), (smaller(behind, 0.5, 0.8, 0.2), behind.facial_transformation_matrixes[0]))
+    frame, _ = features_from_result(result, 100, W, H)
+    assert frame.invalid_reason == "turned" and frame.ear is None  # not replaced by the open eyes behind me
+
+
+def test_two_faces_of_the_same_size_give_the_first_and_a_missing_pose_is_no_judgement():
+    one, other = face(0.30, 0.30), face(0.10, 0.10)
+    twins = together((one.face_landmarks[0], one.facial_transformation_matrixes[0]), (other.face_landmarks[0], other.facial_transformation_matrixes[0]))
+    assert features_from_result(twins, 100, W, H)[0].ear == pytest.approx(0.30)
+    # The model gave a pose for one face only, and the bigger face is the other one.
+    lone_pose = SimpleNamespace(face_landmarks=[smaller(other, 0.5, 0.8, 0.2), one.face_landmarks[0]], facial_transformation_matrixes=[other.facial_transformation_matrixes[0]])
+    assert features_from_result(lone_pose, 100, W, H)[0].invalid_reason == "low_confidence"

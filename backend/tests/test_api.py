@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from refocus import config, devtools
 from refocus.api import create_app
 
-from conftest import Rig
+from conftest import DOZE_MS, Rig
 from test_jobs import good_note, transcribed
 
 TOKEN = "k" * 48
@@ -67,7 +67,7 @@ def test_ack_errors_and_idempotency(client):
     client.post("/sessions", json={"recording": "permitted"})
     rig.begin_audio()
     rig.run(3_000)
-    rig.close_eyes(2_050)
+    rig.close_eyes(DOZE_MS)
     eid = rig.orch.event.eid
     assert client.post("/events/unknown/ack", json={"reason": "awake", "command_id": "a"}).status_code == 404
     assert client.post(f"/events/{eid}/ack", json={"reason": "asleep", "command_id": "a"}).status_code == 422
@@ -86,7 +86,7 @@ def test_note_audio_range_and_job_retry(client):
     rig.run(3_000)
     rig.doze()
     rig.run(3_000)
-    assert client.get("/state").json()["session"]["recorded_ms"] == 3_000 + 2_050 + 3_000
+    assert client.get("/state").json()["session"]["recorded_ms"] == 3_000 + DOZE_MS + 3_000
     assert client.get("/notes").json() == []  # nothing to open while the lecture is still being recorded
     assert client.post("/sessions/current/actions", json={"action": "stop"}).status_code == 200
     rig.run(300, frames=False)
@@ -104,7 +104,7 @@ def test_note_audio_range_and_job_retry(client):
     whole = client.get(f"/clips/{cid}/audio")
     assert whole.status_code == 200 and whole.headers["content-type"] == "audio/wav"
     assert whole.headers["accept-ranges"] == "bytes" and whole.content[:4] == b"RIFF"
-    assert len(whole.content) == 44 + (3_000 + 2_050 + 3_000) * 16 * 2
+    assert len(whole.content) == 44 + (3_000 + DOZE_MS + 3_000) * 16 * 2
     part = client.get(f"/clips/{cid}/audio", headers={"Range": "bytes=44-1043"})
     assert part.status_code == 206 and len(part.content) == 1000
     assert part.headers["content-range"] == f"bytes 44-1043/{len(whole.content)}"

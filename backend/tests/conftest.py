@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from refocus import config
 from refocus.alerts import StubPushClient
 from refocus.clock import FakeClock, iso
 from refocus.config import Paths
@@ -20,6 +21,9 @@ from refocus.worker import InlineExecutor
 
 EAR_OPEN = 0.30
 EAR_CLOSED = 0.06  # r = 0.2
+# Eyes shut for this long, in the rig's 50 ms frames, is confirmed on its last frame
+# (DEC-054): the first closed frame starts the minute, each later one adds 50 ms to it.
+DOZE_MS = config.SLEEP_CONFIRM_MS + 50
 
 
 def counter_pcm(start: int, n: int) -> np.ndarray:
@@ -89,7 +93,7 @@ class Rig:
             self.orch.on_audio_start(self.clock.now_ms())  # the counter keeps running: one file
         return snap
 
-    def doze(self, answer: str | None = "awake", closed_ms: int = 2_050) -> str:
+    def doze(self, answer: str | None = "awake", closed_ms: int = DOZE_MS) -> str:
         """Eyes shut until the event is confirmed, then the user's answer (None: none yet)."""
         self.close_eyes(closed_ms)
         assert self.orch.event is not None, "no event was confirmed"
