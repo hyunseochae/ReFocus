@@ -75,7 +75,10 @@ test('pet screen: the eyes and the orientation are chosen from the main menu and
 
     // A design: the click goes renderer → main → backend, and the stored setting changes.
     // The radio itself lies, unseen, over its whole card, so it is what a click on the card reaches.
-    await designs.getByRole('radio', { name: /고양이/ }).check();
+    // click(), not check(): the radio shows the stored setting, so it turns only when the
+    // backend has answered. check() looks once, right after the click, and fails if that answer
+    // is a moment late; the expectation below waits for it.
+    await designs.getByRole('radio', { name: /고양이/ }).click();
     await expect(designs.getByRole('radio', { name: /고양이/ })).toBeChecked();
     await expect(page.getByText('고양이', { exact: true }).first()).toBeVisible();
     await waitFor('design stored', () => settings(page), (s) => s.lcd_design === 'cat', 10_000);

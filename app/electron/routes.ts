@@ -115,6 +115,8 @@ export function toApiCall(name: CommandName, payload: unknown): ApiCall {
       return { method: 'POST', path: `/notes/${id(obj(payload).sid)}/seen` };
     case 'jobs.retry':
       return { method: 'POST', path: `/jobs/${id(obj(payload).jid)}/retry` };
+    case 'errors.dismiss':
+      return { method: 'POST', path: `/errors/${id(obj(payload).code)}/dismiss` };
     case 'history.list':
       return { method: 'GET', path: '/sessions' };
     case 'history.get':

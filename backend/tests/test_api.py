@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from refocus import config, devtools
-from refocus.api import create_app
+from refocus.api import create_app, file_blocks
 
 from conftest import DOZE_MS, Rig
 from test_jobs import good_note, transcribed
@@ -135,11 +136,38 @@ def test_note_audio_range_and_job_retry(client):
     assert client.get("/sessions").json() == []
 
 
+def test_a_half_read_recording_does_not_block_its_deletion(tmp_path):
+    """A paused player, or a request dropped after a seek, stops reading in the middle of the
+    response. That must not keep the recording open: on Windows an open file cannot be removed,
+    and deleting the note would leave the recording on disk until a later retry (FR-31)."""
+    data = bytes(range(256)) * 4096  # 1 MiB: four blocks
+    path = tmp_path / "clip.wav"
+    path.write_bytes(data)
+    assert b"".join(file_blocks(path, 0, len(data) - 1)) == data
+    assert b"".join(file_blocks(path, 10, 700_000)) == data[10:700_001]
+
+    blocks = file_blocks(path, 10, len(data) - 1)
+    first = next(blocks)
+    assert first == data[10 : 10 + len(first)] and len(first) < len(data) - 10  # read only in part
+    os.remove(path)  # refused by Windows while a stream held the file open
+    assert not path.exists()
+    assert list(blocks) == []  # the recording is gone: the stream ends, it does not fail
+
+
 def test_a_running_session_cannot_be_deleted_through_the_api(client):
     sid = client.post("/sessions", json={"recording": "unknown", "external_summary": False}).json()["session"]["sid"]
     assert client.delete(f"/sessions/{sid}").status_code == 409
     assert client.delete(f"/notes/{sid}").status_code == 409
     assert client.delete("/data").status_code == 409
+
+
+def test_only_a_report_of_something_over_can_be_dismissed_through_the_api(client):
+    """DEC-057: reading takes the crash report off the list; a standing problem is refused."""
+    assert client.post("/errors/crash_recovered/dismiss").json() == {"ok": True}  # nothing listed: still fine
+    refused = client.post("/errors/camera_disconnected/dismiss")
+    assert refused.status_code == 409 and refused.json()["code"] == "invalid_state"
+    with TestClient(create_app(client.rig.orch, TOKEN)) as anon:
+        assert anon.post("/errors/crash_recovered/dismiss").status_code == 401
 
 
 def test_settings_secrets_and_mobile_test_endpoints(client):

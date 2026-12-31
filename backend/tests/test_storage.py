@@ -369,6 +369,41 @@ def test_t35_a_crash_of_a_detection_only_session_has_nothing_to_seal(ready):
     assert rig.clips() == [] and files(rig) == [] and views.notes_list(rig.db) == []
 
 
+def test_t35_the_crash_report_goes_once_it_has_been_read(ready):
+    """DEC-057: after a recovered crash nothing is left to put right, so the report leaves the
+    error list, with the notice that says the same, when the user has read it. What happened
+    stays in the record."""
+    rig = ready
+    rig.start(recording="unknown")
+    rig.run(8_000)
+    orch = restart(rig)
+    assert [e["code"] for e in orch.snapshot()["errors"]] == ["crash_recovered"]
+
+    published: list[dict] = []
+    orch.add_listener(lambda kind, payload: published.append(payload) if kind == "snapshot" else None)
+    assert orch.dismiss_error("crash_recovered") == {"ok": True}
+    assert published and published[-1]["errors"] == [] and published[-1]["notice"] is None  # the UI is told
+    snap = orch.snapshot()
+    assert snap["errors"] == [] and snap["notice"] is None
+    assert orch.dismiss_error("crash_recovered") == {"ok": True}  # read again: nothing more to do
+    assert views.history_list(rig.db)[0]["status"] == "interrupted"
+
+
+def test_a_problem_that_still_stands_is_not_read_away(ready):
+    """DEC-057: only a report of something already over is acknowledged by reading it."""
+    rig = ready
+    rig.calibrate()
+    rig.camera.fail_with = "no_device"
+    with pytest.raises(ApiError):
+        rig.orch.start_session("unknown", False)
+    assert "camera_disconnected" in [e["code"] for e in rig.orch.snapshot()["errors"]]
+    for code in ("camera_disconnected", "no_such_error"):
+        with pytest.raises(ApiError) as e:
+            rig.orch.dismiss_error(code)
+        assert (e.value.status, e.value.code) == (409, "invalid_state")
+    assert "camera_disconnected" in [e["code"] for e in rig.orch.snapshot()["errors"]]
+
+
 def test_t35_job_checkpoints_after_restart(ready):
     rig = ready
     rig.executor.hold = True

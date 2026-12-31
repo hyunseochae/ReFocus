@@ -34,7 +34,7 @@ import type {
   Snapshot,
   StorageView,
 } from '../shared/contract';
-import { CONTRACT_VERSION } from '../shared/contract';
+import { CONTRACT_VERSION, READ_AWAY_ERRORS } from '../shared/contract';
 import { mockAudioUrl } from './audio';
 import { createSeed, liveNoteParts, type MockNote, withDozed } from './data';
 import { applyScene } from './scenes';
@@ -878,6 +878,15 @@ export function createMockBridge(opts: MockOptions): Bridge {
       commit();
       runJob(job, from);
       return { ...job };
+    },
+    'errors.dismiss': ({ code }) => {
+      if (!READ_AWAY_ERRORS.includes(code)) reject(409, 'invalid_state');
+      const had = state.errors.some((e) => e.code === code);
+      state.errors = state.errors.filter((e) => e.code !== code);
+      const told = code === 'crash_recovered' && state.notice?.code === 'recovered_from_crash';
+      if (told) state.notice = null;
+      if (had || told) commit();
+      return { ok: true };
     },
 
     'history.list': () => {

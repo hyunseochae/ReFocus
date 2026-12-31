@@ -44,6 +44,8 @@ fixture·측정 절차·실물 증거. 자동 시험과 실물 시험의 증거�
 | T-31, T-33, T-35, 스키마 1 → 2 넘겨받기 | `backend/tests/test_storage.py` |
 | T-36, API 계약·인증 | `backend/tests/test_api.py` |
 | T-04, T-06, T-28~T-30, T-36, 기준 시나리오 | `app/e2e/reference.spec.ts`, `resilience.spec.ts` |
+| 읽으면 빠지는 항목 (DEC-057, T-35에 더함) | `backend/tests/test_storage.py`(비정상 종료 알림을 읽으면 항목과 대시보드 알림이 내려가고 새 상태가 나감, 두 번 읽어도 같음, 지금도 이어지는 문제와 모르는 코드는 409) · `test_api.py`(경로와 인증) · `app/src/screens/errors.test.tsx`(화면을 열 때 한 번만 알림, 그 방문 동안 `확인함`으로 남음, 이어지는 문제는 알리지 않음, 숨은 창에서는 기다림, backend가 답하지 않으면 그대로, 사이드바 건수, 명령의 경로) · `app/e2e/resilience.spec.ts`(backend를 죽였다 되살린 뒤 `오류·연결`을 열면 건수·항목·알림이 빠지고 다음 방문에는 없음) |
+| 재생한 녹음의 삭제 (FR-31, T-31에 더함) | `backend/tests/test_api.py`(`file_blocks`: 한 조각만 읽은 응답이 파일을 쥐지 않아 지울 수 있음, 지워진 파일이면 스트림이 끝남, 범위 읽기가 전과 같음) · `app/e2e/reference.spec.ts`(근거 재생 뒤 노트를 지우면 15초 안에 녹음 파일이 없어짐 — 2026-12-31에 이 단계가 실패해 결함을 찾았다) |
 | 감지 확인 창 (DEC-043, T 번호 없음) | `backend/tests/test_check.py`, `app/src/check/check.test.tsx`, `app/e2e/check.spec.ts` |
 | 미리보기 영상 (DEC-008, T 번호 없음) | `backend/tests/test_preview_image.py` — 축소·좌우 반전, 두 화면이 열려 있을 때만 요청, 데이터 폴더에 흔적 없음 |
 | 화면 규칙(오버레이 키, NULL 각성 시간, 단계 표시 등) | `app/src/screens/screens.test.tsx`, `app/src/lib/*.test.ts` |

@@ -172,6 +172,23 @@ test('backend loss is shown as an error and recovered without resuming capture',
     expect(note.clip?.duration_ms ?? 0).toBeGreaterThan(1_000);
     const trayBack = await app.evaluate(() => (globalThis as unknown as { __refocusTray: { model: { state: string } } }).__refocusTray.model);
     expect(trayBack.state).toBe('idle');
+
+    // The crash report is counted in the sidebar until it has been read on 오류·연결, and no
+    // longer: nothing is left to put right (DEC-057). It stays readable on that visit.
+    const listed = (await state(page)).errors.length;
+    await expect(page.getByLabel(`해결할 문제 ${listed}건`)).toBeVisible();
+    await page.locator('.sidebar a[href="#/errors"]').click();
+    const read = await waitFor('crash report read', () => state(page), (s) => !s.errors.some((e) => e.code === 'crash_recovered'), 10_000);
+    expect(read.notice?.code).not.toBe('recovered_from_crash');
+    await expect(page.getByText('지난번에 앱이 비정상 종료되었습니다')).toBeVisible();
+    await expect(page.getByText('확인함')).toBeVisible();
+    if (read.errors.length === 0) await expect(page.locator('.sidebar').getByText('문제 없음')).toBeVisible();
+    else await expect(page.getByLabel(`해결할 문제 ${read.errors.length}건`)).toBeVisible();
+    await page.locator('.sidebar a[href="#/"]').first().click();
+    await expect(page.getByText('지난번에 앱이 비정상 종료되었습니다')).toHaveCount(0); // the dashboard notice went with it
+    await page.locator('.sidebar a[href="#/errors"]').click();
+    await expect(page.getByText('지난번에 앱이 비정상 종료되었습니다')).toHaveCount(0); // gone on the next visit
+    expect((await state(page)).errors.map((e) => e.code)).not.toContain('crash_recovered');
   } finally {
     restarted = pythonDescendants(app.process().pid!);
     await app.evaluate(() => (globalThis as unknown as { __refocusQuit: () => void }).__refocusQuit()).catch(() => undefined);

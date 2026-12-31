@@ -46,6 +46,11 @@ ACTIVE_PHASES = ("MONITORING", "ALERTING")
 SESSION_PHASES = ("MONITORING", "ALERTING", "PAUSED", "DEVICE_ERROR")
 PERSIST_EVERY_MS = 5000
 
+# Entries of the error list that only report something already over, with nothing left to put
+# right. Reading one on the 오류·연결 screen takes it off the list (DEC-057). Every other entry
+# is a problem that still stands: it stays listed until the problem itself is gone.
+ACKNOWLEDGED_BY_READING = frozenset({"crash_recovered"})
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "sensitivity": "standard",
     "retention_days": config.DEFAULT_RETENTION_DAYS,
@@ -1470,9 +1475,16 @@ class Orchestrator:
             self._flush()
             return {"accepted": True, "pending_files": pending}
 
-    def dismiss_error(self, code: str) -> None:
+    def dismiss_error(self, code: str) -> dict:
+        """The user has read a report of something already over (DEC-057): take it off the error
+        list, together with the notice that says the same thing. A problem that still stands is
+        not removed by being read — it is refused here, and goes when the problem goes."""
+        if code not in ACKNOWLEDGED_BY_READING:
+            raise ApiError(409, "invalid_state")
         with self.lock:
             self._clear_error(code)
             if code == "crash_recovered" and self._notice and self._notice["code"] == "recovered_from_crash":
                 self._notice = None
+                self._mark_dirty()
             self._flush()
+        return {"ok": True}

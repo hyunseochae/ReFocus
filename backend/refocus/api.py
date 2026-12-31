@@ -22,6 +22,28 @@ from .orchestrator import Orchestrator
 
 log = logging.getLogger("refocus.api")
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_BLOCK = 256 * 1024
+
+
+def file_blocks(path, lo: int, hi: int):
+    """The bytes lo..hi of a recording, a block at a time.
+
+    The file is opened for each block and closed again before the block is handed over. A
+    listener that stops reading in the middle (a paused player, a request dropped after a seek)
+    therefore holds no handle, and deleting the recording is not put off because of it (FR-31):
+    on Windows an open file cannot be removed. A file that is gone ends the stream."""
+    pos = lo
+    while pos <= hi:
+        try:
+            with open(path, "rb") as f:
+                f.seek(pos)
+                block = f.read(min(_BLOCK, hi - pos + 1))
+        except OSError:
+            return
+        if not block:
+            return
+        pos += len(block)
+        yield block
 
 
 def create_app(orch: Orchestrator, token: str, on_shutdown: Callable[[], None] | None = None) -> FastAPI:
@@ -215,6 +237,10 @@ def create_app(orch: Orchestrator, token: str, on_shutdown: Callable[[], None] |
     def note_seen(sid: str) -> dict:
         return orch.mark_seen(sid)
 
+    @app.post("/errors/{code}/dismiss")
+    def dismiss_error(code: str) -> dict:
+        return orch.dismiss_error(code)
+
     @app.delete("/notes/{sid}", status_code=202)
     def delete_note(sid: str) -> dict:
         return orch.delete("note", sid)
@@ -252,22 +278,10 @@ def create_app(orch: Orchestrator, token: str, on_shutdown: Callable[[], None] |
                 return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
             status = 206
 
-        def stream(lo: int = start, hi: int = end):
-            # The handle is open only while streaming, so a delete is rarely blocked.
-            with open(path, "rb") as f:
-                f.seek(lo)
-                left = hi - lo + 1
-                while left > 0:
-                    block = f.read(min(256 * 1024, left))
-                    if not block:
-                        break
-                    left -= len(block)
-                    yield block
-
         headers = {"Accept-Ranges": "bytes", "Content-Length": str(end - start + 1), "Cache-Control": "no-store"}
         if status == 206:
             headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-        return StreamingResponse(stream(), status_code=status, media_type="audio/wav", headers=headers)
+        return StreamingResponse(file_blocks(path, start, end), status_code=status, media_type="audio/wav", headers=headers)
 
     @app.post("/jobs/{jid}/retry", status_code=202)
     def retry(jid: str) -> dict:

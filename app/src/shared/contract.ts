@@ -170,6 +170,14 @@ export interface AppError {
   detail: string | null;
 }
 
+/**
+ * Entries that only report something already over, with nothing left to put right. Reading one on
+ * the 오류·연결 screen acknowledges it ('errors.dismiss') and it leaves the list (DEC-057). The
+ * backend holds the same set and refuses every other code: a problem that still stands is not
+ * read away, it goes when the problem goes.
+ */
+export const READ_AWAY_ERRORS: readonly AppErrorCode[] = ['crash_recovered'];
+
 export interface Notice {
   /** rest = +60 s no response (FR-21); sleep = paused by system sleep, waiting for manual resume (FR-07). */
   code: 'rest_recommended' | 'paused_by_sleep' | 'recovered_from_crash' | 'queue_overflow';
@@ -530,6 +538,8 @@ export interface Commands {
   'notes.get': [{ sid: string }, NoteDetail];
   'notes.mark_seen': [{ sid: string }, { ok: true }];
   'jobs.retry': [{ jid: string }, JobView];
+  /** The user has read this entry. Only a code in READ_AWAY_ERRORS is accepted (409 otherwise). */
+  'errors.dismiss': [{ code: AppErrorCode }, { ok: true }];
 
   'history.list': [void, SessionListItem[]];
   'history.get': [{ sid: string }, SessionDetail];
@@ -575,6 +585,7 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   'notes.get',
   'notes.mark_seen',
   'jobs.retry',
+  'errors.dismiss',
   'history.list',
   'history.get',
   'data.delete',
